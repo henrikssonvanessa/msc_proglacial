@@ -36,6 +36,10 @@ print(os.getcwd())
 # Allow overwriting existing output files
 arcpy.env.overwriteOutput = True
 
+# Use the project geodatabase for temporary intermediates (e.g. from
+# CreateSpatialSamplingLocations) instead of arcpy's default %TEMP%\scratch.gdb
+arcpy.env.scratchWorkspace = resolve_path(cfg, cfg.paths.scratch_gdb)
+
 shp_path = cfg.paths.outlines_shp
 arcgis_toolbox_path = cfg.paths.arcgis_toolbox_data_management
 predicted_vegetation_dir = resolve_path(cfg, cfg.paths.predicted_vegetation_dir)

@@ -44,6 +44,10 @@ print(os.getcwd())
 # Allow overwriting existing output files
 arcpy.env.overwriteOutput = True
 
+# Use the project geodatabase for temporary intermediates (e.g. from
+# CreateSpatialSamplingLocations) instead of arcpy's default %TEMP%\scratch.gdb
+arcpy.env.scratchWorkspace = resolve_path(cfg, cfg.paths.scratch_gdb)
+
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 USE_TRI  = cfg.features.use_tri
 USE_SWI  = cfg.features.use_swi

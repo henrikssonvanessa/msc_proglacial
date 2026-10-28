@@ -38,6 +38,12 @@ paths:
   tri_swi_1m_dir: "Data/SAGA/TRI_SWI_1m"
   tri_swi_20m_dir: "Data/SAGA/TRI_SWI_20m"
   glacier_polygon_scratch_gdb: "GIS/Proglacial_project.gdb/glacier_polygon_Select"  # scratch feature class for DistanceAccumulation
+  # arcpy scratch workspace for Sample_areas_1m.py / Sample_areas_20m.py. Without this, arcpy
+  # defaults to %TEMP%\scratch.gdb, which broke once (invalid gdb left behind ->
+  # CreateSpatialSamplingLocations failed). NOTE: arcpy derives its scratchGDB as a
+  # "scratch.gdb" in the same folder as this geodatabase, so the temporary intermediates
+  # actually land in GIS/scratch.gdb (created automatically), not in the project gdb itself.
+  scratch_gdb: "GIS/Proglacial_project.gdb"
   arcgis_toolbox_data_management: "c:/program files/arcgis/pro/Resources/ArcToolbox/toolboxes/Data Management Tools.tbx"
   saga_cmd: "C:/Program Files/QGIS 3.44.10/apps/saga/saga_cmd.exe"  # SAGA 9.11.1 saga_cmd.exe; used by Compute_TRI_SWI.py
   # SAGA is bundled via QGIS/OSGeo4W, which needs its environment (PATH,
