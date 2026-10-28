@@ -3,7 +3,7 @@ Step 1 — Random Forest vegetation classification with polygon-based cross-vali
 
 This is the sole vegetation-classification script in this repository. It trains
 on 4-band orthophoto pixels sampled from training polygons, evaluates with both
-a random split and a spatially-aware polygon-based GroupKFold cross-validation
+a random split and a spatially-aware polygon-based StratifiedGroupKFold cross-validation
 (CV), then predicts the full-area binary vegetation raster used by every
 downstream step in the pipeline (terrain sampling, geodiversity-vegetation
 correlation, NDVI validation).
@@ -15,15 +15,23 @@ Problem with random pixel splitting:
     because the model has effectively "seen" the neighbourhood of every test pixel.
 
 Polygon-based CV solution:
-    Each training polygon is assigned a group ID. GroupKFold ensures that all pixels
-    from a given polygon are kept in the same fold (either all training or all test).
-    This means the model is always evaluated on entirely unseen polygons, giving a more
-    realistic estimate of performance on new spatial locations.
+    Each training polygon is assigned a group ID. StratifiedGroupKFold ensures that all
+    pixels from a given polygon are kept in the same fold (either all training or all
+    test). This means the model is always evaluated on entirely unseen polygons, giving
+    a more realistic estimate of performance on new spatial locations.
+
+    Stratified (rather than plain GroupKFold): plain GroupKFold balances folds by pixel
+    count, so a single very large non-vegetation polygon (e.g. ~197,000 px in Suottas)
+    can end up alone in a fold with no vegetation. Vegetation precision/recall are
+    undefined there, and sklearn's 0 would drag down the fold means.
+    StratifiedGroupKFold spreads both classes across folds. As a safeguard, each
+    class's precision/recall/F1 are also averaged only over folds whose test pixels
+    contain that class.
 
 For each study area the script:
   1. Loads training polygons from a file geodatabase
   2. Samples all ortho pixels (4 bands) inside each polygon, tracking polygon membership
-  3. Runs both a random 70/30 split (for comparison) and polygon GroupKFold CV
+  3. Runs both a random 70/30 split (for comparison) and polygon StratifiedGroupKFold CV
   4. Trains a final model on ALL training data and predicts the full raster
   5. Runs external validation on Suottas and Vartas (held-out areas)
   6. Exports metrics CSVs and a comparison table
@@ -40,8 +48,8 @@ import rasterio
 from rasterio.mask import mask
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split, GroupKFold
-from sklearn.metrics import classification_report
+from sklearn.model_selection import train_test_split, StratifiedGroupKFold
+from sklearn.metrics import classification_report, balanced_accuracy_score
 from pathlib import Path
 import matplotlib.pyplot as plt
 
@@ -75,7 +83,7 @@ if cfg.study_areas.only:
 
 # Storage for metrics from the three validation approaches
 results_random = []      # random 70/30 split metrics
-results_polygon_cv = []  # polygon-based GroupKFold CV metrics
+results_polygon_cv = []  # polygon-based StratifiedGroupKFold CV metrics
 results_external = []    # external validation metrics (Suottas, Vartas)
 
 for area in study_areas.itertuples():
@@ -128,7 +136,7 @@ for area in study_areas.itertuples():
     # ── Sample pixels inside training polygons ────────────────────────────────
     # For each polygon, extract the spectral values of all ortho pixels that
     # fall within its boundary. Track which polygon each pixel came from using
-    # poly_idx — this group ID is used later in GroupKFold.
+    # poly_idx — this group ID is used later in StratifiedGroupKFold.
     X = []            # feature matrix: rows = pixels, cols = 4 spectral bands
     y = []            # labels: 1 = vegetation, 2 = non-vegetation
     polygon_ids = []  # group ID per pixel — one integer per polygon
@@ -184,6 +192,11 @@ for area in study_areas.itertuples():
     print(classification_report(y_test, y_pred_random))
 
     report_random = classification_report(y_test, y_pred_random, output_dict=True)
+    # Balanced accuracy = mean of the per-class recalls. Unlike accuracy it is
+    # not inflated by the majority class (non-vegetation is 70–96% of the
+    # training pixels), so predicting "non-vegetation" everywhere scores 0.5.
+    bal_acc_random = balanced_accuracy_score(y_test, y_pred_random)
+    print(f"Balanced accuracy: {bal_acc_random:.3f}")
     for label, label_name in [(1, "vegetation"), (2, "non-vegetation")]:
         m = report_random[str(label)]
         results_random.append({
@@ -194,19 +207,25 @@ for area in study_areas.itertuples():
             "f1_score": round(m["f1-score"], 4),
             "support": m["support"],
             "accuracy": round(report_random["accuracy"], 4),
+            "balanced_accuracy": round(bal_acc_random, 4),
         })
 
-    # ── Polygon-based GroupKFold cross-validation ─────────────────────────────
-    # GroupKFold ensures every pixel from a given polygon lands in only one fold.
-    # The model is therefore evaluated on polygons it has never seen, which is a
-    # more honest estimate of generalisation to new spatial locations.
+    # ── Polygon-based StratifiedGroupKFold cross-validation ───────────────────
+    # Every pixel from a given polygon lands in only one fold, so the model is
+    # evaluated on polygons it has never seen — a more honest estimate of
+    # generalisation to new spatial locations. Stratification spreads both
+    # classes across folds, so one huge non-vegetation polygon can no longer
+    # form a fold on its own (see module docstring).
     print("\n── Polygon CV ──")
     n_folds_area = min(N_FOLDS, n_polygons)
     if n_polygons < N_FOLDS:
         print(f"  Note: only {n_polygons} polygons — using {n_folds_area} folds")
 
-    gkf = GroupKFold(n_splits=n_folds_area)
+    gkf = StratifiedGroupKFold(n_splits=n_folds_area, shuffle=True,
+                               random_state=cfg.random_state)
     fold_reports = []
+    fold_bal_accs = []
+    fold_classes = []   # classes present in each fold's test pixels
 
     for fold, (train_idx, test_idx) in enumerate(
             gkf.split(X, y, groups=polygon_ids)):
@@ -214,23 +233,36 @@ for area in study_areas.itertuples():
         y_tr, y_te = y[train_idx], y[test_idx]
 
         test_polygons = np.unique(polygon_ids[test_idx])
+        fold_classes.append(set(np.unique(y_te).tolist()))
         print(f"  Fold {fold + 1}: {len(test_polygons)} test polygons, "
-              f"{len(test_idx)} test pixels")
+              f"{len(test_idx)} test pixels "
+              f"({int(np.sum(y_te == 1))} vegetation, {int(np.sum(y_te == 2))} non-vegetation)")
 
         rf_fold = RandomForestClassifier(**RF_PARAMS)
         rf_fold.fit(X_tr, y_tr)
         y_pred_fold = rf_fold.predict(X_te)
         fold_reports.append(
-            classification_report(y_te, y_pred_fold, output_dict=True)
+            classification_report(y_te, y_pred_fold, output_dict=True, zero_division=0)
         )
+        # Undefined (NaN) for a fold whose test polygons are all one class
+        fold_bal_accs.append(balanced_accuracy_score(y_te, y_pred_fold)
+                             if len(np.unique(y_te)) == 2 else np.nan)
 
-    # Average metrics across all folds
+    # Average metrics across folds. Per-class precision/recall/F1 use only the
+    # folds whose test pixels contain that class — in a fold without it they
+    # are undefined, and sklearn's 0 would bias the mean down. Accuracy uses all folds.
     for label, label_name in [(1, "vegetation"), (2, "non-vegetation")]:
         key = str(label)
-        precisions = [r[key]["precision"] for r in fold_reports if key in r]
-        recalls    = [r[key]["recall"]    for r in fold_reports if key in r]
-        f1s        = [r[key]["f1-score"]  for r in fold_reports if key in r]
+        with_class = [r for r, cls in zip(fold_reports, fold_classes)
+                      if label in cls and key in r]
+        precisions = [r[key]["precision"] for r in with_class]
+        recalls    = [r[key]["recall"]    for r in with_class]
+        f1s        = [r[key]["f1-score"]  for r in with_class]
         accs       = [r["accuracy"]       for r in fold_reports]
+        n_folds_without = n_folds_area - len(with_class)
+        if n_folds_without:
+            print(f"  ({label_name}: {n_folds_without} fold(s) without this class "
+                  f"excluded from its precision/recall/F1)")
 
         results_polygon_cv.append({
             "area": area_name,
@@ -243,7 +275,10 @@ for area in study_areas.itertuples():
             "f1_std":         round(float(np.std(f1s)),         4),
             "accuracy_mean":  round(float(np.mean(accs)),       4),
             "accuracy_std":   round(float(np.std(accs)),        4),
+            "balanced_accuracy_mean": round(float(np.nanmean(fold_bal_accs)), 4),
+            "balanced_accuracy_std":  round(float(np.nanstd(fold_bal_accs)),  4),
             "n_folds":        n_folds_area,
+            "n_folds_with_class": len(with_class),
             "n_polygons":     n_polygons,
         })
 
@@ -251,6 +286,7 @@ for area in study_areas.itertuples():
               f"recall={np.mean(recalls):.3f}±{np.std(recalls):.3f}  "
               f"f1={np.mean(f1s):.3f}±{np.std(f1s):.3f}  "
               f"accuracy={np.mean(accs):.3f}±{np.std(accs):.3f}")
+    print(f"  balanced accuracy={np.nanmean(fold_bal_accs):.3f}±{np.nanstd(fold_bal_accs):.3f}")
 
     # ── Final model trained on ALL training data ───────────────────────────────
     # Cross-validation is only for evaluation; the actual vegetation map is
@@ -325,6 +361,9 @@ for area in study_areas.itertuples():
                                         target_names=["vegetation", "non-vegetation"],
                                         labels=[1, 2]))
             ext_report = classification_report(y_true_ext, y_pred_ext, labels=[1, 2], output_dict=True)
+            bal_acc_ext = (balanced_accuracy_score(y_true_ext, y_pred_ext)
+                           if len(np.unique(y_true_ext)) == 2 else np.nan)
+            print(f"Balanced accuracy: {bal_acc_ext:.3f}")
             for label, label_name in [(1, "vegetation"), (2, "non-vegetation")]:
                 if str(label) in ext_report:
                     m = ext_report[str(label)]
@@ -336,6 +375,7 @@ for area in study_areas.itertuples():
                         "f1_score": round(m["f1-score"], 4),
                         "support": m["support"],
                         "accuracy": round(ext_report["accuracy"], 4),
+                        "balanced_accuracy": round(bal_acc_ext, 4),
                     })
         else:
             print(f"No valid external test pixels found for {area_name}.")
@@ -364,6 +404,7 @@ df_comp = df_random.rename(columns={
     "recall":    "rs_recall",
     "f1_score":  "rs_f1",
     "accuracy":  "rs_accuracy",
+    "balanced_accuracy": "rs_balanced_accuracy",
     "support":   "rs_support",
 }).merge(
     df_polygon_cv.rename(columns={
@@ -375,6 +416,8 @@ df_comp = df_random.rename(columns={
         "f1_std":         "cv_f1_std",
         "accuracy_mean":  "cv_accuracy_mean",
         "accuracy_std":   "cv_accuracy_std",
+        "balanced_accuracy_mean": "cv_balanced_accuracy_mean",
+        "balanced_accuracy_std":  "cv_balanced_accuracy_std",
     }),
     on=["area", "class"],
     how="outer"
@@ -385,6 +428,8 @@ df_comp["delta_precision"] = (df_comp["cv_precision_mean"] - df_comp["rs_precisi
 df_comp["delta_recall"]    = (df_comp["cv_recall_mean"]    - df_comp["rs_recall"]).round(4)
 df_comp["delta_f1"]        = (df_comp["cv_f1_mean"]        - df_comp["rs_f1"]).round(4)
 df_comp["delta_accuracy"]  = (df_comp["cv_accuracy_mean"]  - df_comp["rs_accuracy"]).round(4)
+df_comp["delta_balanced_accuracy"] = (df_comp["cv_balanced_accuracy_mean"]
+                                      - df_comp["rs_balanced_accuracy"]).round(4)
 
 df_comp.to_csv(out_dir / "classification_results_comparison.csv", index=False)
 print("Comparison table saved to classification_results_comparison.csv")
