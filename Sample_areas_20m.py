@@ -1,28 +1,39 @@
 """
-Step 5b — Sample terrain variables + TRI/SWI + snow + predicted vegetation at 20 m.
+Step 4 (20 m) — Sample terrain variables + TRI/SWI + snow + predicted vegetation at 20 m.
 
 Split out from Low_res_script.py so terrain variables can be computed (and
 inspected) independently of the predicted vegetation raster — this is the
 only script in the 20 m pipeline that needs Veg_RF_polygon_cv.py's output.
-Run this after both Low_res_script.py (terrain variables) and
-Veg_RF_polygon_cv.py (predicted vegetation) have been run for the areas you
-want sampled.
+Run this after Low_res_script.py (terrain variables), Veg_RF_polygon_cv.py
+(predicted vegetation) and, if TRI/SWI are enabled, Compute_TRI_SWI.py have
+been run for the areas you want sampled.
 
 For each study area:
   1. Aggregates the 0.4 m binary vegetation raster to the target resolution
      (vegetation fraction), applies a threshold to create a binary
      classification (vegetated cell = fraction >= low_res.veg_fraction_threshold)
-  2. Creates stratified sample points and extracts all terrain variables
-     (produced by Low_res_script.py) plus TRI, SWI, and snow cover — each
-     skippable via config — at those locations, producing
-     {area_name}_samples.shp — the input rf_vegetation_20m.py reads
+  2. Creates stratified random sample points (equal numbers per vegetation class:
+     low_res.sample_fraction of the smaller class, between sample_min_per_class
+     and sample_max_per_class) and extracts the variable values at those
+     locations, producing {area_name}_samples.shp — the input RF_block_test_auc.py
+     reads (with RESOLUTION = 20)
 
-TRI and SWI are loaded from pre-computed rasters rather than derived from the
-DEM, because they were computed by SAGA GIS using algorithms not available in
-ArcPy. Snow cover is a Sentinel-2-derived fraction raster.
+Sampled variables:
+  - Always: the terrain variables from Low_res_script.py (slope, aspect sin/cos,
+    hillshade, landforms, distance, curvature, elevation) and the 20 m
+    vegetation raster. Whether Slope, Hillshade and Landforms are used as model
+    features is decided later by features.use_slope / use_hillshade /
+    use_landforms, so changing those does not require re-sampling.
+  - Optional, via features.use_tri / use_swi / use_snow: TRI, SWI and snow
+    cover. TRI and SWI are the rasters computed by Compute_TRI_SWI.py (SAGA GIS)
+    in paths.tri_swi_20m_dir; snow cover is a Sentinel-2-derived fraction
+    raster. The sample shapefile's columns depend on which of these were
+    sampled, so RF_block_test_auc.py must be run with the same toggles —
+    re-run this script whenever you change use_tri / use_swi / use_snow.
 
-All paths, the vegetation threshold, the snow-file lookup, the TRI/SWI/snow
-toggles, and the sampling settings are read from config.yaml.
+All paths, the vegetation threshold, the snow-file lookup, the toggles and the
+sampling settings are read from config.yaml. Temporary intermediates go to
+paths.scratch_gdb.
 
 Requires: arcpy (ArcGIS Pro with Spatial Analyst and Image Analyst extensions), PyYAML
 """
@@ -179,6 +190,7 @@ def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_
         f"{area_name}_aspect_rad.tif",
         f"{area_name}_DEM_clip.tif",
         f"{area_name}_DEM_fill.tif",
+        f"{area_name}_DEM_native_buffered.tif",   # buffered native DSM (Low_res_script.py), not a predictor
         f"{area_name}_geomorph.tif",
         f"{area_name}_veg_binary.tif",    # intermediate only
         f"{area_name}_veg_fraction.tif",  # intermediate only

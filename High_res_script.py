@@ -121,6 +121,46 @@ def mosaic_dem(area_shp, area_name, geodiv_out_dir, dem_tiles_dir, target_resolu
     return merged_dem_path
 
 
+def mosaic_dsm_native(mask_shp, area_name, out_dir, dem_tiles_dir, out_name):
+    """
+    Mosaic one study area's DSM file(s) at native resolution, masked to mask_shp.
+
+    Unlike mosaic_dem() this does no resampling, clipping or sink filling. It is
+    used by Low_res_script.py to build a native-resolution DSM that extends beyond
+    the study area (mask_shp = the buffered polygon), so the 20 m terrain layers
+    have valid values along the study-area edge.
+
+    Parameters
+    ----------
+    mask_shp      : str  Polygon the mosaic is masked to
+    area_name     : str  Glacier name (DSM files are matched by "{area_name}_DSM" prefix)
+    out_dir       : str  Output directory
+    dem_tiles_dir : str  Flat directory with the DSM files (config: paths.dem_tiles_dir)
+    out_name      : str  Output filename, e.g. "{area_name}_DEM_native_buffered.tif"
+
+    Returns
+    -------
+    str  Path to the mosaic raster
+    """
+    dem_files_list = [Raster(f"{dem_tiles_dir}/{f}") for f in os.listdir(dem_tiles_dir)
+                      if f.startswith(f"{area_name}_DSM") and f.endswith(".tif")]
+    if not dem_files_list:
+        raise FileNotFoundError(
+            f"No DSM file found for {area_name} in {dem_tiles_dir} "
+            f"(expected a filename like '{area_name}_DSM_<year>.tif')"
+        )
+
+    with arcpy.EnvManager(mask=mask_shp):
+        arcpy.management.MosaicToNewRaster(
+            input_rasters=dem_files_list,
+            output_location=out_dir,
+            pixel_type="32_BIT_FLOAT",
+            raster_dataset_name_with_extension=out_name,
+            number_of_bands=1)
+
+    return f"{out_dir}/{out_name}"
+
+
 def calculate_variables(area_name, geodiv_out_dir, merged_dem_path, sun_azim, sun_alt, area_shp, glacier_shp,
                         glacier_polygon_scratch_path, geomorphon_search_radius=3):
     """

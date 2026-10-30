@@ -9,7 +9,10 @@ at both 1 m and 20 m resolution, calls saga_cmd to derive:
          hydrologically consistent flow accumulation)
 
 Both DEMs are produced by Variable_calculation.py (1 m) / Low_res_script.py
-(20 m); run those first. Outputs are written to paths.tri_swi_1m_dir /
+(20 m); run those first. At 20 m the DEMs extend low_res.dem_buffer_m beyond the
+study area, so the TRI/SWI cells along the study-area edge are valid; the 20 m
+outputs are then clipped back to the exact study-area polygon (rasterio) so they
+have the same extent as the other 20 m layers. Outputs are written to paths.tri_swi_1m_dir /
 tri_swi_20m_dir using the existing geodiversity.tri_filename_1m/20m and
 swi_filename_1m/20m patterns — the same locations every other script in this
 pipeline already reads TRI/SWI from (Sample_areas_1m.py, Sample_areas_20m.py,
@@ -34,7 +37,7 @@ Per-area/per-resolution failures are logged and skipped rather than stopping
 the whole run, so one missing DEM or a SAGA error for one area doesn't block
 the rest.
 
-Requires: SAGA GIS (saga_cmd at paths.saga_cmd), geopandas, PyYAML
+Requires: SAGA GIS (saga_cmd at paths.saga_cmd), geopandas, rasterio, PyYAML
 """
 
 import os
@@ -42,6 +45,8 @@ import subprocess
 from pathlib import Path
 
 import geopandas as gpd
+import rasterio
+from rasterio.mask import mask as rio_mask
 
 from config_utils import load_config, resolve_path
 
@@ -62,6 +67,7 @@ RESOLUTIONS = [
         "tri_swi_dir": resolve_path(cfg, cfg.paths.tri_swi_1m_dir),
         "tri_filename": cfg.geodiversity.tri_filename_1m,
         "swi_filename": cfg.geodiversity.swi_filename_1m,
+        "clip_to_polygon": False,   # 1 m DEMs are already at the study-area extent
     },
     {
         "label": "20m",
@@ -69,6 +75,7 @@ RESOLUTIONS = [
         "tri_swi_dir": resolve_path(cfg, cfg.paths.tri_swi_20m_dir),
         "tri_filename": cfg.geodiversity.tri_filename_20m,
         "swi_filename": cfg.geodiversity.swi_filename_20m,
+        "clip_to_polygon": True,    # 20 m DEMs are buffered; remove the buffer ring again
     },
 ]
 
@@ -125,6 +132,24 @@ def compute_tri(dem_clip_path, out_path, params):
     ], f"TRI -> {out_path.name}")
 
 
+def clip_to_polygon(raster_path, geometry):
+    """
+    Clip a raster to the polygon in place (the grid shrinks to the polygon's
+    bounding box; cells outside the polygon become NoData).
+
+    Used for the 20 m TRI/SWI, which are derived from DEMs extended beyond the
+    study area so the edge cells are valid — this removes the buffer ring again.
+    """
+    with rasterio.open(raster_path) as src:
+        nodata = src.nodata if src.nodata is not None else -99999.0
+        data, transform = rio_mask(src, [geometry], crop=True, nodata=nodata)
+        meta = src.meta.copy()
+    meta.update(height=data.shape[1], width=data.shape[2], transform=transform, nodata=nodata)
+    with rasterio.open(raster_path, "w", **meta) as dst:
+        dst.write(data)
+    print(f"    clipped to study area -> {Path(raster_path).name}")
+
+
 def compute_swi(dem_fill_path, out_path, params):
     """Derive SWI from the filled DEM via SAGA's ta_hydrology tool 15."""
     run_saga([
@@ -161,7 +186,9 @@ for res in RESOLUTIONS:
             tri_out = tri_swi_dir / res["tri_filename"].format(area=area_name)
             try:
                 compute_tri(dem_clip_path, tri_out, cfg.saga.tri)
-            except RuntimeError as e:
+                if res["clip_to_polygon"]:
+                    clip_to_polygon(tri_out, area.geometry)
+            except (RuntimeError, ValueError, rasterio.errors.RasterioError) as e:
                 print(f"  ⚠ TRI failed for {area_name} ({res['label']}):\n{e}")
 
         if not dem_fill_path.exists():
@@ -171,7 +198,9 @@ for res in RESOLUTIONS:
             swi_out = tri_swi_dir / res["swi_filename"].format(area=area_name)
             try:
                 compute_swi(dem_fill_path, swi_out, cfg.saga.swi)
-            except RuntimeError as e:
+                if res["clip_to_polygon"]:
+                    clip_to_polygon(swi_out, area.geometry)
+            except (RuntimeError, ValueError, rasterio.errors.RasterioError) as e:
                 print(f"  ⚠ SWI failed for {area_name} ({res['label']}):\n{e}")
 
 print("\nDone.")

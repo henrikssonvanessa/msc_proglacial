@@ -1,0 +1,246 @@
+#!/usr/bin/env python
+# coding: utf-8
+"""
+Combined figures across all study areas: variable-ranking heatmaps and partial dependence.
+
+Reads the summary CSVs written by RF_block_test_auc.py and makes three figures
+in {outputs}/Figures/:
+
+  1. all_areas_rank_auc_heldout_{R}m.png
+       Rank heatmap of permutation importance — mean decrease in ROC AUC when
+       the variable is shuffled on held-out blocks (perm_importance_auc_heldout.csv)
+  2. all_areas_rank_veg_recall_{R}m.png
+       Rank heatmap of permutation importance — mean decrease in vegetation recall,
+       computed on the refit model (perm_importance_veg_recall.csv)
+  3. all_areas_pdp_{R}m.png
+       Partial dependence of vegetation probability, one panel per variable, one thin
+       line per study area plus a mean trend (pdp_curves.csv)
+
+The variables shown are whatever the CSVs contain, i.e. those used when
+RF_block_test_auc.py was run (the features.use_* toggles in config.yaml). Re-run
+RF_block_test_auc.py after changing the toggles so the CSVs match.
+
+Areas with few spatial blocks (fewer than MIN_BLOCKS_FOR_CONFIDENCE, from the n_blocks
+column of metrics_block_cv.csv) are marked to be interpreted with caution: an asterisk
+and a footnote on the heatmaps, a dashed line on the PDP figure. With only a handful of
+blocks, the block CV and the importance values are very uncertain. They are still
+included in the rankings and in the mean trend.
+
+Notes for the PDP figure:
+  - Study areas cover different value ranges (e.g. elevation), so the curves have
+    different lengths. The mean trend is only drawn where at least
+    MIN_AREA_FRACTION_FOR_MEAN of the areas have data, to avoid jumpy tails
+    where one or two areas determine the mean.
+  - Because the samples are balanced 50/50, 0.5 is the neutral vegetation probability.
+
+Requires: pandas, numpy, matplotlib, PyYAML
+"""
+
+import os
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+
+from config_utils import load_config
+
+cfg = load_config()
+os.chdir(cfg.paths.base_dir)
+
+# ── SETTINGS ──────────────────────────────────────────────────────────────────
+RESOLUTION = 20                      # 1 or 20 — which outputs folder to read
+MIN_AREA_FRACTION_FOR_MEAN = 0.5    # mean trend only where >= this fraction of areas have data
+MIN_BLOCKS_FOR_CONFIDENCE = 10      # areas with fewer spatial blocks are marked "interpret with caution"
+HEATMAP_FONT = ['Calibri', 'DejaVu Sans']
+PDP_FONT     = ['Times New Roman', 'DejaVu Serif']
+AREA_LINE_COLOR = '#f2b98d'
+MEAN_LINE_COLOR = '#d62728'
+# The outlines shapefile uses ASCII area names; restore the Swedish characters for the figures
+DISPLAY_NAMES = {
+    "Karsa": "Kårsa",
+    "Parte": "Pårte",
+    "Storglaciaren": "Storglaciären",
+    "Unna_Raita": "Unna Räita",
+    "Ballinriehppe_III": "Ballinriehppe III",
+}
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def area_label(name):
+    return DISPLAY_NAMES.get(name, name.replace("_", " "))
+
+
+def feature_label(name):
+    return name.replace("_", " ")
+
+
+def load_low_block_areas(csv_folder):
+    """Areas with fewer than MIN_BLOCKS_FOR_CONFIDENCE spatial blocks (from metrics_block_cv.csv)."""
+    path = csv_folder / "metrics_block_cv.csv"
+    if not path.exists():
+        print(f"{path.name} not found — no areas will be marked as low-confidence.")
+        return frozenset()
+    df = pd.read_csv(path)
+    low = frozenset(df.loc[df['n_blocks'] < MIN_BLOCKS_FOR_CONFIDENCE, 'area'])
+    if low:
+        print(f"Marked as low-confidence (< {MIN_BLOCKS_FOR_CONFIDENCE} spatial blocks): "
+              f"{', '.join(sorted(low))}")
+    return low
+
+
+def caution_note():
+    return f"* Fewer than {MIN_BLOCKS_FOR_CONFIDENCE} spatial blocks — interpret with caution"
+
+
+def plot_rank_heatmap(csv_path, title, out_path, low_block_areas=frozenset()):
+    """Rank heatmap: rows = variables (best average rank first), columns = areas."""
+    df = pd.read_csv(csv_path)
+    mean_cols = [c for c in df.columns if c.endswith('_mean')]
+    features = [c[:-len('_mean')] for c in mean_cols]
+
+    imp = df[mean_cols].copy()
+    imp.columns = features
+    imp.index = df['area']
+    imp = imp.loc[sorted(imp.index, key=area_label)]           # areas alphabetical
+
+    # Rank 1 = largest importance in that area; ties share the better rank
+    ranks = imp.rank(axis=1, ascending=False, method='min')
+    order = ranks.mean(axis=0).sort_values().index.tolist()     # best average rank first
+    ranks = ranks[order]
+
+    data = ranks.T.values                                       # (n_features, n_areas)
+    n_features, n_areas = data.shape
+
+    cmap = plt.get_cmap('RdYlGn_r').copy()                      # rank 1 = green, worst = red
+    cmap.set_bad(color='lightgrey')
+
+    with plt.rc_context({'font.family': HEATMAP_FONT, 'font.size': 12}):
+        fig, ax = plt.subplots(figsize=(max(6, n_areas * 0.6 + 1), max(5, n_features * 0.5 + 1)))
+        im = ax.imshow(np.ma.masked_invalid(data), aspect='auto', cmap=cmap,
+                       vmin=1, vmax=n_features)
+
+        ax.set_xticks(range(n_areas))
+        ax.set_xticklabels([area_label(a) + ('*' if a in low_block_areas else '')
+                            for a in ranks.index], rotation=45, ha='right', fontsize=11)
+        ax.set_yticks(range(n_features))
+        ax.set_yticklabels([feature_label(f) for f in order], fontsize=11)
+        ax.set_xlabel("Study area")
+        ax.set_title(title)
+
+        for row in range(n_features):
+            for col in range(n_areas):
+                val = data[row, col]
+                ax.text(col, row, '–' if np.isnan(val) else str(int(val)),
+                        ha='center', va='center', fontsize=10, color='black')
+
+        cbar = fig.colorbar(im, ax=ax, shrink=0.8)
+        cbar.set_label("Rank (rank 1 = strongest predictor)")
+        cbar.set_ticks(range(1, n_features + 1))
+        cbar.ax.invert_yaxis()                                  # rank 1 at the top
+
+        plt.tight_layout()
+        if any(a in low_block_areas for a in ranks.index):
+            fig.text(0.5, -0.02, caution_note(), ha='center', va='top', fontsize=10, style='italic')
+        plt.savefig(out_path, dpi=150, bbox_inches='tight')
+        plt.close()
+    print(f"Saved {out_path.name}")
+
+
+def plot_pdp_overlay(csv_path, title, out_path, low_block_areas=frozenset()):
+    """One panel per variable: thin line per area plus a mean trend where enough areas overlap."""
+    df = pd.read_csv(csv_path)
+    n_areas = df['area'].nunique()
+    min_areas = max(1, int(np.ceil(MIN_AREA_FRACTION_FOR_MEAN * n_areas)))
+    features = sorted(df['feature'].unique(), key=feature_label)
+
+    n_cols = 3
+    n_rows = int(np.ceil(len(features) / n_cols))
+
+    with plt.rc_context({'font.family': PDP_FONT, 'font.size': 16}):
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(6.5 * n_cols, 5.2 * n_rows))
+        axes_flat = np.atleast_1d(axes).flatten()
+
+        for ax, feature in zip(axes_flat, features):
+            sub = df[df['feature'] == feature]
+            grid = np.linspace(sub['value'].min(), sub['value'].max(), 100)
+            interpolated = []
+
+            for area_name, curve in sub.groupby('area'):
+                curve = curve.sort_values('value')
+                ax.plot(curve['value'], curve['partial_dependence'],
+                        color=AREA_LINE_COLOR, linewidth=1.0, alpha=0.85,
+                        linestyle='--' if area_name in low_block_areas else '-')
+                # onto a common grid; NaN outside this area's own value range
+                interpolated.append(np.interp(grid, curve['value'], curve['partial_dependence'],
+                                              left=np.nan, right=np.nan))
+
+            interpolated = np.array(interpolated)
+            n_covering = np.sum(~np.isnan(interpolated), axis=0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=RuntimeWarning)
+                mean_curve = np.nanmean(interpolated, axis=0)
+            mean_curve[n_covering < min_areas] = np.nan
+            ax.plot(grid, mean_curve, color=MEAN_LINE_COLOR, linewidth=2.5)
+
+            ax.set_title(feature_label(feature), fontweight='bold')
+            ax.set_xlabel(feature_label(feature))
+            ax.set_ylabel("Vegetation probability")
+            ax.grid(True, linestyle='--', alpha=0.4)
+
+        for ax in axes_flat[len(features):]:
+            ax.set_visible(False)
+
+        legend_handles = [
+            Line2D([0], [0], color=AREA_LINE_COLOR, linewidth=1.5, label='Study areas'),
+            Line2D([0], [0], color=MEAN_LINE_COLOR, linewidth=2.5,
+                   label=f'Mean trend (where ≥ {min_areas} of {n_areas} areas overlap)'),
+        ]
+        if low_block_areas & set(df['area']):
+            legend_handles.insert(1, Line2D([0], [0], color=AREA_LINE_COLOR, linewidth=1.5,
+                                            linestyle='--',
+                                            label=f'Area with < {MIN_BLOCKS_FOR_CONFIDENCE} spatial blocks '
+                                                  f'(interpret with caution)'))
+        fig.legend(handles=legend_handles, loc='lower center', ncol=len(legend_handles), fontsize=16,
+                   bbox_to_anchor=(0.5, -0.01))
+        fig.suptitle(title, fontsize=22, fontweight='bold')
+        plt.tight_layout(rect=(0, 0.05, 1, 0.97))
+        plt.savefig(out_path, dpi=150, bbox_inches='tight')
+        plt.close()
+    print(f"Saved {out_path.name}")
+
+
+def main():
+    csv_folder = Path(cfg.paths.outputs_1m if RESOLUTION == 1 else cfg.paths.outputs_20m)
+    fig_folder = csv_folder / "Figures"
+    fig_folder.mkdir(parents=True, exist_ok=True)
+    r = f"{RESOLUTION}m"
+
+    jobs = [
+        (plot_rank_heatmap, "perm_importance_auc_heldout.csv",
+         f"Variable Ranking {RESOLUTION} m — ROC AUC (held-out blocks)",
+         f"all_areas_rank_auc_heldout_{r}.png"),
+        (plot_rank_heatmap, "perm_importance_veg_recall.csv",
+         f"Variable Ranking {RESOLUTION} m — Vegetation Recall",
+         f"all_areas_rank_veg_recall_{r}.png"),
+        (plot_pdp_overlay, "pdp_curves.csv",
+         f"Partial Dependence of Vegetation Probability — All Study Areas ({r})",
+         f"all_areas_pdp_{r}.png"),
+    ]
+
+    low_block_areas = load_low_block_areas(csv_folder)
+
+    for plot_fn, csv_name, title, fig_name in jobs:
+        csv_path = csv_folder / csv_name
+        if not csv_path.exists():
+            print(f"Skipping {fig_name} — {csv_path} not found (run RF_block_test_auc.py first).")
+            continue
+        plot_fn(csv_path, title, fig_folder / fig_name, low_block_areas)
+
+
+if __name__ == "__main__":
+    main()

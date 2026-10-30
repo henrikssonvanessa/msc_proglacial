@@ -4,45 +4,53 @@ This repository contains the Python code developed for Vanessa Henriksson's MSc 
 
 ## Overview
 
-The project combines high-resolution orthophotos and LiDAR-derived terrain data to:
+The project combines high-resolution orthophotos and DSM-derived terrain data to:
 
 1. Map binary vegetation cover (vegetation / non-vegetation) using Random Forest classification
 2. Analyse the relationship between geodiversity and vegetation distribution using Random Forest classification
 3. Compute terrain-based geodiversity indices
 
-Analyses are carried out at two spatial resolutions: **1 m** (orthophoto-based) and **20 m** (Sentinel-2-based).
+Analyses are carried out at two spatial resolutions: **1 m** (terrain derived from the DSM resampled to 1 m) and **20 m** (terrain resampled directly from the native DSM to 20 m, with the vegetation map aggregated from the 0.4 m orthophoto classification and, optionally, Sentinel-2 snow cover as an extra predictor).
 
 ## Study Areas
 
-Approximately 16 proglacial areas in northern Sweden including Kårsa, Suottas, Vartas, Mikka, Ruotes, Pårte, Storglaciären, Rabots, Isfall, Riuko, Gallan, Unna Räita, Vaktpost, Ballinriehppe II/III, Stuorra, and Helags. All spatial data are projected in **SWEREF99 TM (EPSG:3006)**.
+16 proglacial areas in northern Sweden: Kårsa, Suottas, Vartas, Mikka, Ruotes, Pårte, Storglaciären, Rabots, Isfall, Riuko, Gallan, Unna Räita, Vaktpost, Ballinriehppe III, Stuorra, and Helags. All spatial data are projected in **SWEREF99 TM (EPSG:3006)**. The outlines shapefile uses ASCII area names (e.g. `Karsa`, `Unna_Raita`), which is also what the folders, files and `config.yaml` keys use.
 
 ## Data Sources
 
 | Data  | Resolution | Description                                           |
 |-------|---------|-------------------------------------------------------|
 | Orthophotos | 0.4 m | 4-band (R, G, B, NIR) aerial imagery                  |
-| Sentinel-2 | 10–20 m | Bands B3 (Green), B4 (Red), B8 (NIR), B11 (SWIR), SCL |
-| DSM   | 0.5 m | Photogrammetric surface model tiles, resampled to 1 m (`terrain_variables.dem_resample_target_m`) before terrain variables are derived |
+| Sentinel-2 | 10–20 m | Snow cover source (optional 20 m predictor); bands B3, B4, B8, B11, SCL were also used for the earlier NDVI calibration |
+| DSM   | 0.5 m | Photogrammetric surface model, one file per area named `{area}_DSM_<year>.tif` in `paths.dem_tiles_dir`; resampled to 1 m (`terrain_variables.dem_resample_target_m`) before the 1 m terrain variables are derived |
 | Snow cover | 20 m | Sentinel-2-derived snow cover fraction                |
-| TRI / SWI | 1 m & 20 m | Terrain Ruggedness Index / SAGA Wetness Index, generated manually (QGIS/SAGA) — not computed by any script in this repo |
+| TRI / SWI | 1 m & 20 m | Terrain Ruggedness Index / SAGA Wetness Index, computed with SAGA GIS by `Compute_TRI_SWI.py` from the clipped (TRI) and sink-filled (SWI) DEMs |
 
 ## Configuration
 
 All tunable settings — base paths, the study-area exclusion list, Random Forest
-hyperparameters, cross-validation settings, and thresholds (vegetation
-fraction, sampling fractions/caps, geomorphon search radius, geodiversity
-window size, etc.) live in **`config.yaml`** at the repository root, instead
-of being hardcoded in each script.
+hyperparameters, cross-validation settings, sampling sizes, and thresholds
+(vegetation fraction, geomorphon search radius, geodiversity window size,
+etc.) live in **`config.yaml`** at the repository root, instead of being
+hardcoded in each script.
 
 To run the pipeline on your machine:
 
-1. Open `config.yaml` and set `paths.base_dir` to your working directory
-   (the equivalent of the old hardcoded `C:\TEMP\Vanessa_Henriksson`), and
-   adjust any other paths that differ in your setup.
+1. Open `config.yaml` and set `paths.base_dir` to your working directory and
+   adjust any other paths that differ in your setup (including `paths.saga_cmd`
+   and `paths.saga_env_bat` if your SAGA install is elsewhere).
 2. Every script loads this file automatically via `config_utils.load_config()`.
    To use a config file at a different location (e.g. per-collaborator or
    per-study configs), set the `PROGLACIAL_CONFIG` environment variable to
    its path instead of editing `config.yaml` directly.
+
+Settings you will change most often:
+
+- `study_areas.only` — restrict every script to a list of areas (e.g. `["Suottas"]`) for a quick test run; leave `[]` for all areas.
+- `features.use_tri` / `use_swi` / `use_snow` — whether those layers are **sampled** and used. Re-run the sampling script and the RF script together after changing them (the sample shapefile's columns depend on them).
+- `features.use_slope` / `use_hillshade` / `use_landforms` — whether these (always sampled) variables are used as **model features**; no re-sampling needed.
+- `high_res_sampling` / `low_res` — sample sizes (cap per class), min distances, and the 20 m vegetation-fraction threshold.
+- `study_areas.run_external_validation` — switch the external validation in `Veg_RF_polygon_cv.py` on or off.
 
 See the comments in `config.yaml` for what each setting controls and which
 script(s) read it.
@@ -57,53 +65,76 @@ script(s) read it.
 ├── arcgis_functions.py         # Shared ArcPy helpers (per-area shapefile selection, orthophoto clipping)
 ├── Proglacial_project.py       # Step 0: clip source orthophotos to each study area
 ├── Veg_RF_polygon_cv.py        # Step 1: RF vegetation classification with polygon-based cross-validation
-├── High_res_script.py          # DSM/DEM helpers: mosaic, resample, clip, fill, terrain variable calculation
-├── Variable_calculation.py     # Step 2a: Calculate terrain variables at 1 m from the DSM/DEM
-├── Sample_areas_1m.py          # Step 2b: Sample terrain variables + TRI/SWI + predicted vegetation at 1 m
-├── Low_res_script.py           # Step 3a: Calculate terrain variables at 20 m
-├── Sample_areas_20m.py         # Step 3b: Aggregate vegetation, sample terrain variables + TRI/SWI + snow at 20 m
-├── RF_block_test.py            # Step 4a: RF vegetation prediction at 1 m with block cross-validation
-├── rf_vegetation_20m.py        # Step 4b: RF vegetation prediction at 20 m with block cross-validation
+├── count_training_pixels.py    # Read-only check: training pixels per class and polygon (same inputs as step 1)
+├── High_res_script.py          # DSM/DEM helpers: mosaic, resample, clip, fill, terrain variable calculation, sampling
+├── Variable_calculation.py     # Step 2: Terrain variables at 1 m from the DSM
+├── Low_res_script.py           # Step 2: Terrain variables at 20 m from the native-resolution DSM
+├── Compute_TRI_SWI.py          # Step 3: TRI and SWI via SAGA GIS (both resolutions)
+├── Sample_areas_1m.py          # Step 4: Sample terrain variables + TRI/SWI + predicted vegetation at 1 m
+├── Sample_areas_20m.py         # Step 4: Aggregate vegetation to 20 m; sample terrain variables + TRI/SWI + snow
+├── RF_block_test_auc.py        # Step 5: Main RF script (1 m or 20 m): block CV, AUC, permutation importance, PDP curves
+├── RF_combined_figures.py      # Step 5: Combined variable-ranking heatmaps and PDPs across all areas
+├── Selection_ratio.py          # Selection ratio and partial dependence plots
+├── RF_block_test.py            # Earlier version of the 1 m RF script (superseded by RF_block_test_auc.py)
+├── rf_vegetation_20m.py        # Earlier version of the 20 m RF script (superseded by RF_block_test_auc.py)
+├── geodiversity_index_HL.py    # Step 6: Geodiversity index: sliding-window diversity (Landforms x TRI method)
+├── geodiversity_index_PCA.py   # Step 6: Geodiversity index: PCA composite of terrain variables
+├── geodiv_veg_all_areas.py     # Step 7: Geodiversity–vegetation correlation across all study areas
 ├── ndvi_validation.py          # Validate predicted vegetation rasters against S2 NDVI
-├── Selection_ratio.py          # Selection ratio and partial dependence plots (both resolutions)
-├── geodiversity_index_HL.py    # Geodiversity index: sliding-window diversity (Landforms x TRI method)
-├── geodiversity_index_PCA.py   # Geodiversity index: PCA composite of terrain variables
-└── geodiv_veg_all_areas.py     # Step 6: Geodiversity–vegetation correlation across all study areas
+└── Study_area_stats.py         # Study-area table: area, centroid, elevation range and mean
 ```
 
 > **Note:** `Proglacial_project.py` used to also handle Sentinel-2
 > reprojection/clipping and an OLS ortho-vs-S2 band correlation step (for
 > calibrating ortho NDVI against Sentinel-2 NDVI, alongside the now-removed
 > `Calibration_NDVI.py` / `NDVI_functions.py`). That preprocessing has been
-> dropped — orthophoto clipping is the only output any current script in this
-> repo depends on. That Sentinel-2/NDVI-calibration preprocessing has already
-> been run once and its outputs exist in `Data/Python/Outputs/`.
-> `ndvi_validation.py` still expects the `{area}_NDVI_S2.tif` rasters it
-> produced; if you need to regenerate them from scratch for a new area, that
-> preprocessing will need to be reimplemented.
+> dropped — orthophoto clipping is the only output the current scripts
+> depend on. It was run once earlier, and `ndvi_validation.py` still expects
+> the `{area}_NDVI_S2.tif` rasters it produced (at
+> `{paths.outputs_1m}/{area}/NDVI/`); regenerating them for a new area would
+> require reimplementing that preprocessing.
 >
-> **TRI/SWI:** neither the 1 m nor 20 m pipeline computes TRI or SWI —
-> both are generated externally (QGIS/SAGA) and read from
-> `paths.tri_swi_1m_dir` / `paths.tri_swi_20m_dir` in `config.yaml`, using
-> the filename patterns in `geodiversity.tri_filename_1m` /
-> `swi_filename_1m` / `tri_filename_20m` / `swi_filename_20m`. Generate
-> these before running `Sample_areas_1m.py`, `Sample_areas_20m.py`,
-> `RF_block_test.py`, `Selection_ratio.py`, or either geodiversity index
-> script — or set `features.use_tri` / `features.use_swi` to `false` to skip
-> them temporarily (`Variable_calculation.py` and `Low_res_script.py`, which
-> only calculate terrain variables, don't need TRI/SWI at all).
+> **TRI/SWI:** `Compute_TRI_SWI.py` derives them with SAGA GIS (QGIS's bundled
+> `saga_cmd`; its parameters are under `saga:` in `config.yaml`) from the
+> `{area}_DEM_clip.tif` (TRI) and `{area}_DEM_fill.tif` (SWI) written by
+> `Variable_calculation.py` / `Low_res_script.py`, and writes them to
+> `paths.tri_swi_1m_dir` / `paths.tri_swi_20m_dir` using the filename patterns in
+> `geodiversity.*_filename_*`. They can also be produced by hand (e.g. in
+> QGIS/SAGA) as long as they land there with the same filenames. They are
+> needed by `Sample_areas_1m.py` / `Sample_areas_20m.py` (when `features.use_tri` /
+> `use_swi` are on) and by the geodiversity index scripts, which read them
+> directly. `Variable_calculation.py` and `Low_res_script.py` don't need them.
 >
 > **Predicted vegetation:** `Veg_RF_polygon_cv.py` is the only vegetation-
 > classification script in the repo, so its output at
 > `paths.predicted_vegetation_dir` (native 0.4 m orthophoto resolution — not
-> resampled) is the single canonical vegetation raster that every downstream
-> step (`Sample_areas_1m.py`, `Sample_areas_20m.py`, `geodiv_veg_all_areas.py`,
-> `ndvi_validation.py`) reads from. `Variable_calculation.py` and
-> `Low_res_script.py` — the terrain-variable-only scripts — don't need it at
-> all, so terrain variables can be computed before or independently of
-> running the vegetation classifier.
+> resampled; NoData outside the study area) is the single canonical vegetation
+> raster that every downstream step (`Sample_areas_1m.py`, `Sample_areas_20m.py`,
+> `geodiv_veg_all_areas.py`, `ndvi_validation.py`) reads from. The terrain-variable
+> scripts (`Variable_calculation.py`, `Low_res_script.py`) don't need it, so terrain
+> variables can be computed before or independently of the vegetation classifier.
 
 ## Workflow
+
+### Run order
+
+**1 m** (with `study_areas.only: []` for all areas):
+
+1. `Proglacial_project.py` — clip orthophotos
+2. `Veg_RF_polygon_cv.py` — predicted vegetation rasters
+3. `Variable_calculation.py` — terrain variables at 1 m (needs the DSM files only)
+4. `Compute_TRI_SWI.py` — TRI/SWI (needs step 3)
+5. `Sample_areas_1m.py` — sampling (needs steps 2, 3 and 4)
+6. `RF_block_test_auc.py` with `RESOLUTION = 1`
+
+**20 m** (needs the predicted vegetation from 1 m step 2 for the sampling; the 20 m terrain is derived from the DSM directly, not from the 1 m outputs):
+
+1. `Low_res_script.py` — terrain variables at 20 m
+2. `Compute_TRI_SWI.py` — TRI/SWI (needs step 1; it also (re)computes the 1 m rasters)
+3. `Sample_areas_20m.py` — sampling
+4. `RF_block_test_auc.py` with `RESOLUTION = 20`
+
+Then `RF_combined_figures.py` (set `RESOLUTION` at the top) for the combined figures. Sample once the vegetation map is final: every re-sampling draws new random points and shifts the results slightly.
 
 ### 0. Orthophoto Preprocessing (`Proglacial_project.py`)
 - Clips the source orthophoto (path from `paths.lookup_table_ortho`) to each study area polygon
@@ -111,72 +142,76 @@ script(s) read it.
 - Run this whenever source orthophotos change or a new study area is added
 
 ### 1. Vegetation Mapping (`Veg_RF_polygon_cv.py`)
-- Train a Random Forest classifier (300 trees, max depth 20 by default — configurable) on 4-band orthophoto pixels sampled within training polygons
+- Train a Random Forest classifier per area (300 trees, max depth 20 by default — configurable) on 4-band orthophoto pixels sampled within training polygons (polygons outside the current study area boundary are dropped)
 - Binary target: vegetation (1) vs. non-vegetation (2)
 - Validation strategies:
   - Random 70/30 train–test split
-  - Polygon-based GroupKFold cross-validation (5 folds)
-  - "External" validation with additional polygons (Suottas, Vartas)
-- Exports a `classification_results_comparison.csv` with the delta between polygon CV and random split, per area and class
-- Produce predicted vegetation rasters at 0.4 m resolution
+  - Polygon-based StratifiedGroupKFold cross-validation (5 folds; both classes are spread across folds and per-class metrics only use folds containing that class)
+  - "External" validation with additional polygons (Suottas, Vartas) — switchable via `study_areas.run_external_validation`
+- Reports precision, recall, F1, accuracy and balanced accuracy, and exports a `classification_results_comparison.csv` with the delta between polygon CV and random split, per area and class
+- Produces predicted vegetation rasters at 0.4 m resolution, NoData outside the study area
+- `count_training_pixels.py` reports the training class balance (pixels and polygons per class) without training anything
 
-### 2a. Terrain Variable Calculation at 1 m (`Variable_calculation.py`, `High_res_script.py`)
-- Mosaic DSM tiles per study area, resample to the target analysis resolution (`terrain_variables.dem_resample_target_m`, 1 m by default — the native-resolution mosaic is kept as `{area}_DEM_native.tif` for reference), then clip and fill sinks
+### 2. Terrain Variables (`Variable_calculation.py`, `Low_res_script.py`, `High_res_script.py`)
+- **1 m:** mosaic the DSM per study area, resample to the target analysis resolution (`terrain_variables.dem_resample_target_m`, 1 m by default; the native-resolution mosaic is kept as `{area}_DEM_native.tif`), then clip and fill sinks
+- **20 m:** mosaic the native-resolution DSM over the study area **buffered by `low_res.dem_buffer_m`** (100 m by default; `{area}_DEM_native_buffered.tif`), resample it directly to 20 m (bypassing the 1 m grid), then clip and fill sinks. The terrain layers are derived on that buffered area and then clipped back to the exact polygon. Without the buffer, neighbourhood-based layers (slope, aspect, hillshade, landforms, TRI, SWI) come out as NoData along the study-area edge, which at 20 m removed a large share of the sample points in the small areas
 - Derive terrain variables via ArcPy Spatial Analyst: slope, aspect (sin/cos), curvature, hillshade, landforms, distance from glacier
-- Does *not* need the predicted vegetation raster or TRI/SWI — can be run independently of `Veg_RF_polygon_cv.py`
+- Do *not* need the predicted vegetation raster, TRI/SWI, or snow cover
 
-### 2b. Sampling at 1 m (`Sample_areas_1m.py`, `High_res_script.py`)
-- Resamples the predicted vegetation raster to the target resolution and adds it, plus TRI/SWI (each skippable via `features.use_tri` / `features.use_swi`), to the terrain variable rasters from step 2a
-- Creates stratified sample points and extracts all variable values, producing `{area_name}_samples.shp` — the input `RF_block_test.py` reads
-- Requires step 2a and `Veg_RF_polygon_cv.py` to have already run for the areas being sampled
+### 3. TRI and SWI (`Compute_TRI_SWI.py`)
+- Runs SAGA GIS: Terrain Ruggedness Index from the clipped DEM, SAGA Wetness Index from the sink-filled DEM, for every area at both resolutions
+- At 20 m the DEMs it reads are the buffered ones from `Low_res_script.py`, and the 20 m TRI/SWI are clipped back to the exact study area afterwards
+- Skips areas whose DEMs don't exist yet and logs SAGA errors per area without stopping
 
-### 3a. Terrain Variable Calculation at 20 m (`Low_res_script.py`)
-- Resample the native-resolution DSM mosaic directly to 20 m (bypassing the 1 m grid), then clip and fill sinks
-- Re-calculate terrain rasters at 20 m resolution
-- Does *not* need the predicted vegetation raster, TRI/SWI, or snow cover — can be run independently of `Veg_RF_polygon_cv.py`
+### 4. Sampling (`Sample_areas_1m.py`, `Sample_areas_20m.py`)
+- Create stratified random sample points (equal numbers per vegetation class) and extract all variable values, producing `{area_name}_samples.shp` — the input of the RF script
+- **1 m:** the predicted vegetation raster is resampled to the target resolution; sample size is 10% of the smaller class, capped at 2000 per class (`high_res_sampling`)
+- **20 m:** the 0.4 m vegetation is aggregated to 20 m (vegetation fraction) and a cell counts as vegetated at ≥ `low_res.veg_fraction_threshold`; Sentinel-2 snow cover can be added (`features.use_snow`); sample size 50% of the smaller class, 50–500 per class (`low_res`)
+- TRI, SWI and snow are each skippable via `features.use_tri` / `use_swi` / `use_snow`; temporary intermediates go to `paths.scratch_gdb`
 
-### 3b. Sampling at 20 m (`Sample_areas_20m.py`)
-- Aggregate vegetation from 0.4 m to 20 m (vegetation fraction), apply a threshold to classify each cell
-- Add TRI, SWI, and snow cover as additional features (each skippable via `features.use_tri` / `features.use_swi` / `features.use_snow`)
-- Creates stratified sample points and extracts all variable values, producing `{area_name}_samples.shp` — the input `rf_vegetation_20m.py` reads
-- Requires step 3a and `Veg_RF_polygon_cv.py` to have already run for the areas being sampled
+### 5. RF with Block Cross-Validation (`RF_block_test_auc.py`, `RF_combined_figures.py`, `Selection_ratio.py`)
+- `RF_block_test_auc.py` runs at 1 m or 20 m (`RESOLUTION` at the top): spatial block cross-validation to account for autocorrelation (200 m blocks at 1 m; 400 m at 20 m — configurable), plus a random 70/30 split for comparison
+- Features: Distance, Elevation, Aspect (sin/cos) and Curvature, plus whichever of Slope, Hillshade, Landforms, TRI, SWI (and Snow cover at 20 m) are switched on in `config.yaml`
+- Metrics: accuracy, precision, recall, F1 and ROC AUC (block-CV mean ± SD per area), with `metrics_comparison.csv` giving the delta between block CV and random split — a large negative delta flags optimistic bias in the random split
+- Permutation importance scored by accuracy, vegetation recall and ROC AUC, including AUC importance on held-out blocks and for grouped variables (Distance+Elevation, Slope+SWI), plus partial dependence plots and Spearman correlations per area
+- Exports the importance tables and `pdp_curves.csv`; `RF_combined_figures.py` turns them into variable-ranking heatmaps (held-out AUC and vegetation recall) and one partial dependence figure for all areas
+- Selection ratio analysis (`Selection_ratio.py`): compares observed vs. expected vegetation frequency across terrain variables (uses its own RF for the PDPs; its feature list is set inside the script)
+- Areas with fewer than 10 spatial blocks (`MIN_BLOCKS_FOR_CONFIDENCE` in `RF_combined_figures.py`, read from `metrics_block_cv.csv`) are marked in the combined figures — an asterisk and footnote on the heatmaps, dashed lines in the PDP figure — because block CV and importances are very uncertain with so few blocks. This mostly concerns the smallest areas at 20 m (e.g. Helags, Ballinriehppe III, Vaktpost)
+- `RF_block_test.py` and `rf_vegetation_20m.py` are the earlier versions of the RF script, kept for reference
 
-### 4. RF Prediction with Block Cross-Validation (`RF_block_test.py`, `rf_vegetation_20m.py`, `Selection_ratio.py`)
-- Spatial block cross-validation to account for autocorrelation (200 m blocks at 1 m resolution; 400 m at 20 m resolution — configurable)
-- Features: Landforms, Distance, Aspect (sin/cos), Elevation, Curvature, Hillshade, TRI, SWI (+ Snow cover at 20 m)
-- Also evaluates a random 70/30 split for comparison, and exports a `metrics_comparison.csv` with the delta between block CV and random split per area — a large negative delta flags optimistic bias in the random split
-- Permutation importance and partial dependence plots
-- Selection ratio analysis: compares observed vs. expected vegetation frequency across terrain variables
-- Combined Partial dependence plots for all RF models
-
-### 5. Geodiversity Indices (`geodiversity_index_HL.py`, `geodiversity_index_PCA.py`)
+### 6. Geodiversity Indices (`geodiversity_index_HL.py`, `geodiversity_index_PCA.py`)
 - **Landforms x TRI index**: local diversity computed over a 10x10 pixel sliding window (configurable)
 - **PCA index**: composite of Curvature, Landforms, TRI, and SWI; computed at both 1 m and 20 m
 - Both indices classified into five levels (Very low to Very high)
+- These read TRI/SWI directly, so they need the rasters from step 3 regardless of the `features.*` toggles
 
-### 6. Vegetation–Geodiversity Relationship (`geodiv_veg_all_areas.py`)
+### 7. Vegetation–Geodiversity Relationship (`geodiv_veg_all_areas.py`)
 - Point-biserial correlation between predicted vegetation and geodiversity indices across all study areas
 - Calculation of dominant geodiversity class per study area at both 1 m and 20 m resolution
 
 `ndvi_validation.py` independently validates predicted vegetation rasters against Sentinel-2 NDVI and can be run once the vegetation rasters and (pre-existing) NDVI_S2 rasters are available.
 
+`Study_area_stats.py` writes `study_area_stats.csv` (area in km², centroid coordinates, elevation range and mean from the clipped DEM) for the study-area table.
+
 ## Dependencies
 
 ### Python packages
-- `arcpy` (ArcGIS Pro) — required for terrain variable calculation
+- `arcpy` (ArcGIS Pro) — required for orthophoto clipping, terrain variable calculation and sampling (steps 0, 2, 4)
 - `geopandas`, `fiona`, `shapely`
 - `rasterio`
-- `scikit-learn`
+- `scikit-learn` (1.0 or later, for `StratifiedGroupKFold`)
 - `numpy`, `pandas`, `scipy`
 - `matplotlib`, `seaborn`
 - `PyYAML` — for loading `config.yaml`
 
+The vegetation classification, `Compute_TRI_SWI.py`, the RF scripts and the figure/table scripts don't need `arcpy`.
+
 ### Software
 - ArcGIS Pro with Spatial Analyst and Image Analyst extensions
+- SAGA GIS (the copy bundled with QGIS works) for `Compute_TRI_SWI.py`
 
 ## Notes
 
 - Base paths are centralised in `config.yaml` (`paths.base_dir`, plus per-input overrides) — edit that file to match your environment rather than the scripts.
-- Study area outlines are read from the path in `config.yaml`'s `paths.outlines_shp` (default: `Data/proglacial_outlines.shp`).
-- Lookup tables mapping glacier names to input data paths are stored in `Data/Python/`.
-- Outputs are written to `Data/Python/Outputs/` (1 m) and `Data/Python/Outputs_20m/` (20 m).
+- Study area outlines are read from `paths.outlines_shp`, and the per-area lookup tables (sun position for hillshade, orthophoto paths) from `paths.lookup_table_gd` / `paths.lookup_table_ortho` (all under `Data/Study_areas/` by default).
+- Outputs are written to `paths.outputs_1m` (1 m, `Data/Outputs_1m/` by default) and `paths.outputs_20m` (20 m, `Data/Outputs_20m/`).

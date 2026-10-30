@@ -98,8 +98,8 @@ features:
   # source rasters aren't available yet (e.g. TRI/SWI not regenerated for a new
   # area, or snow cover not computed) so the rest of the pipeline can still be
   # smoke-tested end to end. Read by Sample_areas_1m.py (1 m sampling),
-  # Sample_areas_20m.py (20 m sampling), RF_block_test.py, and
-  # rf_vegetation_20m.py. Re-run sampling AND RF training together whenever you
+  # Sample_areas_20m.py (20 m sampling) and RF_block_test_auc.py (both
+  # resolutions). Re-run sampling AND the RF script together whenever you
   # change these three — the sample shapefile's columns depend on which layers
   # were included at sampling time, so a stale shapefile sampled with
   # different toggles will not match. NOTE: geodiversity_index_HL.py/PCA.py
@@ -107,19 +107,15 @@ features:
   # need real rasters to run at all.
   use_tri: false
   use_swi: true
-  use_snow: false    # 20 m only (Low_res_script.py / rf_vegetation_20m.py)
-  # Slope is always sampled (it's one of the base terrain variables), so
-  # use_slope only controls whether it's included as a MODEL feature — no
-  # re-sampling needed when you change it. Read by RF_block_test.py,
-  # rf_vegetation_20m.py, and Selection_ratio.py.
+  use_snow: false    # 20 m only (Sample_areas_20m.py / RF_block_test_auc.py with RESOLUTION = 20)
+  # Slope, Hillshade and Landforms are always sampled (they're base terrain
+  # variables), so use_slope / use_hillshade / use_landforms only control whether
+  # they're included as MODEL features — no re-sampling needed when you change
+  # them. Read by RF_block_test_auc.py (both resolutions). The older
+  # RF_block_test.py, rf_vegetation_20m.py and Selection_ratio.py only follow
+  # some of them — check their feature lists before relying on them.
   use_slope: true
-  # Hillshade is also always sampled, so use_hillshade only controls whether it's
-  # included as a MODEL feature (no re-sampling needed). Currently read by
-  # RF_block_test.py only.
   use_hillshade: false
-  # Landforms is also always sampled, so use_landforms only controls whether it's
-  # included as a MODEL feature (no re-sampling needed). Currently read by
-  # RF_block_test_auc.py only.
   use_landforms: false
 
 random_forest:
@@ -150,6 +146,12 @@ terrain_variables:
 
 low_res:
   target_resolution: 20         # metres
+  # Terrain layers (slope, aspect, hillshade, landforms, curvature, TRI, SWI) lose the cells along
+  # the study-area edge to NoData, because they need neighbouring cells. At 20 m that is a large
+  # share of the small areas. So Low_res_script.py derives them on a DEM extended this many metres
+  # beyond the study area and clips the results back to the exact polygon (Compute_TRI_SWI.py does
+  # the same for the 20 m TRI/SWI), leaving valid values at the edge. 0 = no buffer (old behaviour).
+  dem_buffer_m: 100
   veg_fraction_threshold: 0.3   # min sub-pixel vegetation fraction to call a 20 m cell "vegetated"
   sample_fraction: 0.50         # fraction of the smaller class to sample
   sample_min_per_class: 50

@@ -6,14 +6,23 @@ Sample_areas_20m.py and the 20 m geodiversity indices. It mirrors the 1 m
 pipeline (Variable_calculation.py) but operates at coarser resolution.
 
 For each study area:
-  1. resample_clip_fill_dem — resamples the native-resolution DSM/DEM mosaic
-     (kept on disk by High_res_script.py's mosaic_dem() as {area}_DEM_native.tif)
-     directly to the 20 m target resolution using bilinear interpolation, then
-     clips and fills sinks. Deliberately bypasses the 1 m analysis grid
+  1. mosaic_dsm_native + resample_clip_fill_dem — mosaics the native-resolution
+     DSM over the study area buffered by low_res.dem_buffer_m
+     ({area}_DEM_native_buffered.tif), resamples it directly to the 20 m target
+     resolution using bilinear interpolation, then clips (to the buffered area)
+     and fills sinks. Deliberately bypasses the 1 m analysis grid
      ({area}_DEM.tif) to avoid cascading through an intermediate resolution.
   2. calculate_variables    — derives slope, aspect (sin/cos), hillshade,
      landforms (search radius scaled to the target resolution), distance, and
-     curvature
+     curvature on the buffered area (into Geodiversity/buffered/), then
+     clip_layers_to_polygon clips them back to the exact study area
+
+Why the buffer: terrain layers need neighbouring cells, so without it the cells
+along the study-area edge come out as NoData. At 20 m that is a large share of
+the small areas (about 40% of the sample points in Helags), and those points
+were lost. The delivered layers have the same extent as before; only the edge
+values are now valid. Compute_TRI_SWI.py reads the buffered {area}_DEM_clip.tif /
+{area}_DEM_fill.tif and clips the 20 m TRI/SWI back to the polygon too.
 
 Vegetation aggregation, snow cover integration, TRI/SWI, and sample
 extraction have been split out into Sample_areas_20m.py, so terrain variables
@@ -38,6 +47,7 @@ import pandas as pd
 import geopandas as gpd
 from pathlib import Path
 from arcgis_functions import *
+from High_res_script import mosaic_dsm_native
 
 from config_utils import load_config, resolve_path
 
@@ -54,6 +64,8 @@ TARGET_RESOLUTION = cfg.low_res.target_resolution    # output pixel size in metr
 GLACIER_POLYGON_SCRATCH_PATH = resolve_path(cfg, cfg.paths.glacier_polygon_scratch_gdb)
 GEOMORPHON_SEARCH_RADIUS_MULTIPLIER = cfg.terrain_variables.geomorphon_search_radius_multiplier
 OUTPUTS_1M_DIR    = cfg.paths.outputs_1m
+DEM_TILES_DIR     = resolve_path(cfg, cfg.paths.dem_tiles_dir)
+DEM_BUFFER_M      = cfg.low_res.dem_buffer_m   # DEM extended this far beyond the study area (see config.yaml)
 # ─────────────────────────────────────────────────────────────────────────────
 
 shp_path    = cfg.paths.outlines_shp
@@ -183,14 +195,12 @@ def calculate_variables(area_name, geodiv_out_dir, merged_dem_path, sun_azim, su
     print("  Curvature")
 
 
-def resample_clip_fill_dem(area_shp, area_name, geodiv_out_dir, target_resolution, outputs_1m_dir):
+def resample_clip_fill_dem(area_shp, area_name, geodiv_out_dir, target_resolution, native_dem_path):
     """
-    Resample the native-resolution DSM/DEM mosaic to target_resolution metres,
+    Resample the native-resolution DSM mosaic to target_resolution metres,
     then clip and fill.
 
-    Instead of re-mosaicking DSM tiles, this function reuses the native-
-    resolution mosaic produced (and kept on disk) by High_res_script.py's
-    mosaic_dem() — {area_name}_DEM_native.tif — and downsamples it directly to
+    The native-resolution mosaic (native_dem_path) is downsampled directly to
     target_resolution with bilinear interpolation (appropriate for continuous
     elevation data). It deliberately does NOT use {area_name}_DEM.tif (the
     version already resampled to the 1 m analysis grid), to avoid cascading
@@ -199,20 +209,19 @@ def resample_clip_fill_dem(area_shp, area_name, geodiv_out_dir, target_resolutio
 
     Parameters
     ----------
-    area_shp         : str  Single-area shapefile path
+    area_shp         : str  Polygon to clip to — the study area buffered by
+                            low_res.dem_buffer_m (or the plain polygon if that is 0)
     area_name        : str  Glacier name
     geodiv_out_dir   : str  Output directory for the low-resolution geodiversity products
     target_resolution: int  Target pixel size in metres
-    outputs_1m_dir   : str  Path to the 1 m outputs directory (config: paths.outputs_1m),
-                            used to locate the native-resolution DEM mosaic
+    native_dem_path  : str  Native-resolution DSM mosaic, already masked to area_shp
+                            (from High_res_script.mosaic_dsm_native)
 
     Returns
     -------
     str  Path to the resampled DEM raster
     """
-    # Path to the native-resolution DSM/DEM mosaic created in the 1 m pipeline,
-    # before its own resample to the 1 m analysis grid
-    merged_dem_native_path = os.path.join(outputs_1m_dir, f"{area_name}/Geodiversity/{area_name}_DEM_native.tif")
+    merged_dem_native_path = native_dem_path
 
     # Resample directly from native resolution to target_resolution using bilinear interpolation
     resampled_dem_path = os.path.join(geodiv_out_dir, f"{area_name}_DEM_{target_resolution}m.tif")
@@ -239,6 +248,27 @@ def resample_clip_fill_dem(area_shp, area_name, geodiv_out_dir, target_resolutio
     return resampled_dem_path
 
 
+# Terrain layers delivered to the sampling and geodiversity scripts (all derived on
+# the buffered DEM, then clipped back to the exact study area)
+DELIVERED_LAYERS = ["slope", "aspect_sin", "aspect_cos", "hillshade", "landforms", "distance", "curvature"]
+
+
+def clip_layers_to_polygon(area_name, buffered_dir, out_dir, polygon_shp):
+    """
+    Clip the terrain layers derived on the buffered DEM back to the exact study
+    area polygon and save them in out_dir.
+
+    The values at the polygon edge stay valid because they were computed with the
+    buffer's neighbouring cells; only the buffer ring itself is cut off, so the
+    delivered layers have the same extent as before the buffer was introduced.
+    """
+    for layer in DELIVERED_LAYERS:
+        src = os.path.join(buffered_dir, f"{area_name}_{layer}.tif")
+        dst = os.path.join(out_dir, f"{area_name}_{layer}.tif")
+        clipped = arcpy.sa.ExtractByMask(src, polygon_shp, "INSIDE", "DEFAULT")
+        clipped.save(dst)
+
+
 # ── Main loop: process all study areas at the target resolution ───────────────
 for area in studarea_merge.itertuples():
     area_name = area.Glacier_na
@@ -250,19 +280,29 @@ for area in studarea_merge.itertuples():
     geodiv_out_dir.mkdir(parents=True, exist_ok=True)
 
     select_area_shp_path = select_area_shp(area_name, shp_path, OUTPUTS_1M_DIR)
+    # Study area polygon extended by DEM_BUFFER_M: the terrain layers are derived on
+    # this wider area so the cells along the study-area edge get valid values
+    analysis_shp_path = buffer_area_shp(area_name, select_area_shp_path, DEM_BUFFER_M, OUTPUTS_1M_DIR)
 
     print(f"\nProcessing: {area_name}")
 
-    # Step 1: Resample native-resolution DSM/DEM mosaic to the target resolution, clip and fill sinks
+    # Step 1: Mosaic the DSM (native resolution) over the buffered area, resample it
+    # to the target resolution, clip and fill sinks
+    native_dem_path = mosaic_dsm_native(analysis_shp_path, area_name, str(geodiv_out_dir),
+                                        DEM_TILES_DIR, f"{area_name}_DEM_native_buffered.tif")
     resampled_dem_path = resample_clip_fill_dem(
-        select_area_shp_path, area_name,
-        str(geodiv_out_dir), TARGET_RESOLUTION, OUTPUTS_1M_DIR
+        analysis_shp_path, area_name,
+        str(geodiv_out_dir), TARGET_RESOLUTION, native_dem_path
     )
-    print(f"  DEM resampled to {TARGET_RESOLUTION}m, clipped and filled.")
+    print(f"  DEM resampled to {TARGET_RESOLUTION}m (+{DEM_BUFFER_M} m buffer), clipped and filled.")
 
-    # Step 2: Derive terrain variables at the target resolution
-    calculate_variables(area_name, str(geodiv_out_dir), resampled_dem_path,
-                        sun_azim, sun_alt, select_area_shp_path, glacier_shp,
+    # Step 2: Derive terrain variables at the target resolution on the buffered area
+    # (into a subfolder), then clip them back to the exact polygon
+    buffered_dir = geodiv_out_dir / "buffered"
+    buffered_dir.mkdir(exist_ok=True)
+    calculate_variables(area_name, str(buffered_dir), resampled_dem_path,
+                        sun_azim, sun_alt, analysis_shp_path, glacier_shp,
                         GLACIER_POLYGON_SCRATCH_PATH, TARGET_RESOLUTION,
                         GEOMORPHON_SEARCH_RADIUS_MULTIPLIER)
-    print("  Variables calculated.")
+    clip_layers_to_polygon(area_name, str(buffered_dir), str(geodiv_out_dir), select_area_shp_path)
+    print("  Variables calculated and clipped to the study area.")

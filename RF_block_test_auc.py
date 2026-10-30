@@ -1,11 +1,16 @@
 #!/usr/bin/env python
 # coding: utf-8
 """
-Step 6a — Random Forest vegetation prediction at 1 m with spatial block cross-validation.
+Step 6a — Random Forest vegetation prediction with spatial block cross-validation,
+at 1 m or 20 m (set RESOLUTION in the CONFIG block below).
 
-Copy of RF_block_test.py with permutation importance also scored by ROC AUC,
-both on the refit model and on the held-out blocks of each block-CV fold (see
-"Permutation importance (ROC AUC)" below). Everything else is unchanged.
+Extends RF_block_test.py / rf_vegetation_20m.py with permutation importance also
+scored by ROC AUC, both on the refit model and on the held-out blocks of each
+block-CV fold (see "Permutation importance (ROC AUC)" below), grouped importance,
+and an export of the PDP curves. At 1 m it reads the Sample_areas_1m.py samples
+and uses the 200 m blocks; at 20 m it reads the Sample_areas_20m.py samples and
+uses the 400 m blocks (plus Snow_cover if features.use_snow). Outputs go to
+paths.outputs_1m or paths.outputs_20m accordingly.
 
 Why spatial block cross-validation?
 ------------------------------------
@@ -28,33 +33,33 @@ For each study area:
   6. Saves feature importance, permutation importance, PDP, and Spearman correlation
      figures, and exports summary metrics to CSV
 
-Features (10 variables at 1 m by default):
-  Landforms, Distance, Aspect_sin, Elevation, Curvature, Aspect_cos,
-  Hillshade, Slope, TRI, SWI
-  TRI/SWI can be excluded via config.yaml's features.use_tri / features.use_swi
-  (e.g. to sanity-check the pipeline before those rasters are available) —
-  Sample_areas_1m.py must be re-run with the same toggles first, since the
-  sample shapefile's columns depend on which layers were included at sampling
-  time.
+Features: Distance, Elevation, Aspect_sin, Aspect_cos and Curvature, plus the optional
+ones switched on in config.yaml: features.use_landforms / use_hillshade / use_slope
+(always sampled, so toggling them only changes the model — no re-sampling needed) and
+features.use_tri / use_swi, plus use_snow at 20 m (these decide which layers are
+sampled, so Sample_areas_1m.py / Sample_areas_20m.py must be re-run with the same
+toggles first — the sample shapefile's columns depend on which layers were included
+at sampling time).
 
 Target: Vegetation (1=vegetated, recoded to 1; 2=non-vegetated, recoded to 0)
 
-Outputs:
-  Data/Python/Outputs/Figures/{area}_feat_imp.png
-  Data/Python/Outputs/Figures/{area}_perm_imp.png
-  Data/Python/Outputs/Figures/{area}_perm_veg.png
-  Data/Python/Outputs/Figures/{area}_perm_auc.png
-  Data/Python/Outputs/Figures/{area}_perm_auc_heldout.png
-  Data/Python/Outputs/Figures/{area}_perm_auc_heldout_groups.png
-  Data/Python/Outputs/Figures/{area}_pdd_veg.png
-  Data/Python/Outputs/Figures/{area}_corr_matrix_spearman.png
-  Data/Python/Outputs/metrics_random_split.csv
-  Data/Python/Outputs/metrics_block_cv.csv
-  Data/Python/Outputs/metrics_comparison.csv     (random split vs block CV, with deltas)
-  Data/Python/Outputs/perm_importance_veg_recall.csv
-  Data/Python/Outputs/perm_importance_auc.csv
-  Data/Python/Outputs/perm_importance_auc_heldout.csv
-  Data/Python/Outputs/perm_importance_auc_heldout_groups.csv
+Outputs ({outputs} = paths.outputs_1m or paths.outputs_20m):
+  {outputs}/Figures/{area}_feat_imp.png
+  {outputs}/Figures/{area}_perm_imp.png
+  {outputs}/Figures/{area}_perm_veg.png
+  {outputs}/Figures/{area}_perm_auc.png
+  {outputs}/Figures/{area}_perm_auc_heldout.png
+  {outputs}/Figures/{area}_perm_auc_heldout_groups.png
+  {outputs}/Figures/{area}_pdd_veg.png
+  {outputs}/Figures/{area}_corr_matrix_spearman.png
+  {outputs}/metrics_random_split.csv
+  {outputs}/metrics_block_cv.csv
+  {outputs}/metrics_comparison.csv     (random split vs block CV, with deltas)
+  {outputs}/perm_importance_veg_recall.csv
+  {outputs}/perm_importance_auc.csv
+  {outputs}/perm_importance_auc_heldout.csv
+  {outputs}/perm_importance_auc_heldout_groups.csv
+  {outputs}/pdp_curves.csv             (PDP curves per area/feature, for RF_combined_figures.py)
 """
 
 import os
@@ -66,7 +71,7 @@ from sklearn.model_selection import GroupKFold, cross_validate
 from sklearn.metrics import (classification_report, confusion_matrix,
                              accuracy_score, recall_score, make_scorer,
                              precision_score, f1_score, roc_auc_score)
-from sklearn.inspection import permutation_importance, PartialDependenceDisplay
+from sklearn.inspection import permutation_importance, PartialDependenceDisplay, partial_dependence
 import matplotlib.pyplot as plt
 import seaborn as sns
 import numpy as np
@@ -81,8 +86,13 @@ os.chdir(cfg.paths.base_dir)
 print(os.getcwd())
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-BLOCK_SIZE = cfg.cross_validation.block_size_1m   # spatial block size in metres; should be larger than the
-                                                   # range of spatial autocorrelation in the terrain data
+RESOLUTION = 20   # 1 or 20 — which resolution's samples to evaluate
+if RESOLUTION not in (1, 20):
+    raise ValueError("RESOLUTION must be 1 or 20")
+OUTPUTS_DIR = cfg.paths.outputs_1m if RESOLUTION == 1 else cfg.paths.outputs_20m
+BLOCK_SIZE = (cfg.cross_validation.block_size_1m if RESOLUTION == 1
+              else cfg.cross_validation.block_size_20m)   # spatial block size in metres; should be larger than the
+                                                          # range of spatial autocorrelation in the terrain data
 N_FOLDS    = cfg.cross_validation.block_cv_folds  # number of spatial CV folds
 RF_PARAMS  = dict(n_estimators=cfg.random_forest.terrain_classifier.n_estimators, random_state=cfg.random_state)
 # Variables shuffled together for grouped held-out importance (correlated
@@ -111,24 +121,34 @@ def grouped_auc_drop(est, x_test, y_test, cols, n_repeats, rng):
 
 
 # ── Sample shapefile column mapping ─────────────────────────────────────────────
-# High_res_script.py's sample_areas() (called from Sample_areas_1m.py) always
-# samples 8 fixed terrain variables first (in this order), then appends TRI
-# and SWI if enabled (in that order — see sample_areas()'s "Add TRI and SWI"
-# block), then the vegetation target last. ArcPy's Sample tool names columns
-# positionally (v_raster_1, v_raster_2, ...), truncated to "v_raste_N" once N
-# reaches two digits — so the mapping below must move in lockstep with
-# features.use_tri / features.use_swi in config.yaml and with which rasters
-# Sample_areas_1m.py was actually run with (re-run it if you change these
-# after the fact).
-BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
-                     'Distance', 'Hillshade', 'Landforms', 'Slope']
+# ArcPy's Sample tool names columns positionally (v_raster_1, v_raster_2, ...),
+# truncated to "v_raste_N" once N reaches two digits — so the mapping below must
+# match the order the rasters were sampled in, and move in lockstep with
+# features.use_tri / use_swi (/ use_snow at 20 m) in config.yaml and with which
+# rasters the sampling script was actually run with (re-run it if you change
+# these after the fact).
+#
+# 1 m (Sample_areas_1m.py): 8 fixed terrain variables first (in this order), then
+#   TRI and SWI if enabled, then the vegetation target last.
+# 20 m (Sample_areas_20m.py): 9 fixed columns from the output folder listing
+#   (alphabetical, so the low-res vegetation raster lands between Landforms and
+#   Slope), then TRI, SWI and snow cover if enabled.
 OPTIONAL_FEATURE_COLS = []
 if cfg.features.use_tri:
     OPTIONAL_FEATURE_COLS.append('TRI')
 if cfg.features.use_swi:
     OPTIONAL_FEATURE_COLS.append('SWI')
 
-ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS + ['Vegetation']
+if RESOLUTION == 1:
+    BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
+                         'Distance', 'Hillshade', 'Landforms', 'Slope']
+    ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS + ['Vegetation']
+else:
+    if cfg.features.use_snow:
+        OPTIONAL_FEATURE_COLS.append('Snow_cover')
+    BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
+                         'Distance', 'Hillshade', 'Landforms', 'Vegetation', 'Slope']
+    ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS
 new_names = {
     (f"v_raster_{i}" if i < 10 else f"v_raste_{i}"): name
     for i, name in enumerate(ALL_SAMPLE_COLS, start=1)
@@ -139,7 +159,7 @@ study_areas = study_areas.drop(index=cfg.study_areas.exclude_indices)
 if cfg.study_areas.only:
     study_areas = study_areas[study_areas["Glacier_na"].isin(cfg.study_areas.only)]
 
-fig_folder = Path(cfg.paths.outputs_1m) / "Figures"
+fig_folder = Path(OUTPUTS_DIR) / "Figures"
 fig_folder.mkdir(parents=True, exist_ok=True)
 
 # Storage for summary CSVs (one row per study area)
@@ -149,11 +169,13 @@ perm_veg_rows     = []
 perm_auc_rows     = []
 perm_auc_heldout_rows = []
 perm_auc_groups_rows  = []
+pdp_rows              = []   # PDP curves of the refit model, for combining across areas
 
 for area in study_areas.itertuples():
     area_name = area.Glacier_na
-    geodiv_out_dir = f"{cfg.paths.outputs_1m}/{area_name}/Geodiversity"
-    print(f"\n{'='*60}\nProcessing {area_name}\n{'='*60}")
+    geodiv_out_dir = f"{OUTPUTS_DIR}/{area_name}/Geodiversity"
+    area_title = f"{area_name} ({RESOLUTION} m)"   # used in figure titles
+    print(f"\n{'='*60}\nProcessing {area_name} ({RESOLUTION} m)\n{'='*60}")
 
     # ── Load sample data ───────────────────────────────────────────────────────
     # The samples shapefile has one row per sample point; columns v_raster_1…
@@ -286,7 +308,7 @@ for area in study_areas.itertuples():
     importances = rf.feature_importances_
     plt.barh(x.columns, importances)
     plt.xlabel("Feature Importance (MDI)")
-    plt.title(f"Random Forest Feature Importance — {area_name}")
+    plt.title(f"Random Forest Feature Importance — {area_title}")
     plt.tight_layout()
     plt.savefig(f"{fig_folder}/{area_name}_feat_imp.png")
     plt.close()
@@ -304,7 +326,7 @@ for area in study_areas.itertuples():
              perm_acc.importances_mean[indices],
              xerr=perm_acc.importances_std[indices])
     plt.xlabel("Permutation Importance (mean decrease in accuracy)")
-    plt.title(f"Permutation Importance — {area_name}")
+    plt.title(f"Permutation Importance — {area_title}")
     plt.tight_layout()
     plt.savefig(f"{fig_folder}/{area_name}_perm_imp.png")
     plt.close()
@@ -323,7 +345,7 @@ for area in study_areas.itertuples():
              perm_veg.importances_mean[indices],
              xerr=perm_veg.importances_std[indices])
     plt.xlabel("Permutation Importance (mean decrease in vegetation recall)")
-    plt.title(f"Permutation Importance — Vegetation Recall — {area_name}")
+    plt.title(f"Permutation Importance — Vegetation Recall — {area_title}")
     plt.tight_layout()
     plt.savefig(f"{fig_folder}/{area_name}_perm_veg.png")
     plt.close()
@@ -349,7 +371,7 @@ for area in study_areas.itertuples():
              perm_auc.importances_mean[indices],
              xerr=perm_auc.importances_std[indices])
     plt.xlabel("Permutation Importance (mean decrease in ROC AUC)")
-    plt.title(f"Permutation Importance — ROC AUC — {area_name}")
+    plt.title(f"Permutation Importance — ROC AUC — {area_title}")
     plt.tight_layout()
     plt.savefig(f"{fig_folder}/{area_name}_perm_auc.png")
     plt.close()
@@ -409,7 +431,7 @@ for area in study_areas.itertuples():
                  heldout_mean[indices],
                  xerr=heldout_std[indices])
         plt.xlabel("Permutation Importance (mean decrease in ROC AUC on held-out blocks)")
-        plt.title(f"Permutation Importance — ROC AUC, held-out blocks — {area_name}\n"
+        plt.title(f"Permutation Importance — ROC AUC, held-out blocks — {area_title}\n"
                   f"(mean ± SD across {n_folds_used} folds)")
         plt.tight_layout()
         plt.savefig(f"{fig_folder}/{area_name}_perm_auc_heldout.png")
@@ -457,7 +479,7 @@ for area in study_areas.itertuples():
                      xerr=[v[1] for v in sum_vals], label='Sum of individual importances')
             plt.yticks(pos, group_names)
             plt.xlabel("Permutation Importance (mean decrease in ROC AUC on held-out blocks)")
-            plt.title(f"Grouped permutation importance — held-out blocks — {area_name}\n"
+            plt.title(f"Grouped permutation importance — held-out blocks — {area_title}\n"
                       f"(mean ± SD across {n_folds_used} folds)")
             plt.legend(loc='lower right')
             plt.tight_layout()
@@ -515,7 +537,7 @@ for area in study_areas.itertuples():
                fontsize=10, framealpha=0.8)
 
     plt.suptitle(
-        f"Partial Dependence of Vegetation Probability — {area_name}\n"
+        f"Partial Dependence of Vegetation Probability — {area_title}\n"
         f"(green = vegetation samples, grey = all samples)",
         y=1.01, fontsize=13
     )
@@ -525,20 +547,31 @@ for area in study_areas.itertuples():
     plt.close()
     print("PDD for vegetation (all predictors) figure saved.")
 
+    # Save the PDP curves (same model and settings as the figure above) so they
+    # can be combined across study areas (see RF_combined_figures.py)
+    for feat_idx, feature in enumerate(feature_cols):
+        pd_res = partial_dependence(rf, x, features=[feat_idx],
+                                    response_method='predict_proba',
+                                    grid_resolution=50, kind="average")
+        for grid_val, avg_pred in zip(pd_res["grid_values"][0], pd_res["average"][0]):
+            pdp_rows.append({'area': area_name, 'feature': feature,
+                             'value': float(grid_val),
+                             'partial_dependence': float(avg_pred)})
+
     # ── Spearman correlation matrix ───────────────────────────────────────────
     # Checks for multicollinearity among predictors using Spearman rank
     # correlation (non-parametric; appropriate for non-normally distributed data).
     corr = gdf[feature_cols].corr(method='spearman')
     plt.figure(figsize=(10, 8))
     sns.heatmap(corr, annot=True, cmap='coolwarm', fmt=".2f", linewidths=0.5)
-    plt.title(f'Spearman Correlation Matrix — {area_name}')
+    plt.title(f'Spearman Correlation Matrix — {area_title}')
     plt.tight_layout()
     plt.savefig(f"{fig_folder}/{area_name}_corr_matrix_spearman.png")
     plt.close()
     print("Spearman correlation matrix saved.")
 
 # ── Export summary CSVs ───────────────────────────────────────────────────────
-csv_folder = Path(cfg.paths.outputs_1m)
+csv_folder = Path(OUTPUTS_DIR)
 
 df_random = pd.DataFrame(random_split_rows)
 df_random.to_csv(csv_folder / "metrics_random_split.csv", index=False)
@@ -564,6 +597,10 @@ df_perm_auc_groups = pd.DataFrame(perm_auc_groups_rows)
 df_perm_auc_groups.to_csv(csv_folder / "perm_importance_auc_heldout_groups.csv", index=False)
 print("Grouped permutation importance (ROC AUC, held-out blocks) saved to "
       "perm_importance_auc_heldout_groups.csv")
+
+df_pdp = pd.DataFrame(pdp_rows)
+df_pdp.to_csv(csv_folder / "pdp_curves.csv", index=False)
+print("Partial dependence curves saved to pdp_curves.csv")
 
 # ── Comparison table: random split vs block CV side by side ───────────────────
 # Negative delta values indicate that the random split was optimistically biased

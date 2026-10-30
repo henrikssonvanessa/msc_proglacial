@@ -5,6 +5,7 @@ ArcPy helper functions shared across the terrain/vegetation pipeline.
 Functions
 ---------
 select_area_shp   -- Extract a single study area polygon to its own shapefile
+buffer_area_shp   -- Buffer a single-area polygon outwards by a given distance
 clip_ortho        -- Clip the full orthophoto (all bands) to the study area
 
 Requires: arcpy (ArcGIS Pro with Spatial Analyst extension)
@@ -33,6 +34,33 @@ def select_area_shp(area_name, shp_path, outputs_dir):
     area_name_select_shp = f"{outputs_dir}/{area_name}/{area_name}_select.shp"
     arcpy.analysis.Select(in_features=shp_path, out_feature_class=area_name_select_shp, where_clause=f"Glacier_na = '{area_name}'")
     return area_name_select_shp
+
+
+def buffer_area_shp(area_name, area_shp, buffer_m, outputs_dir):
+    """
+    Buffer a single study area polygon outwards by buffer_m metres.
+
+    Used to derive terrain layers on a DEM that extends beyond the study area,
+    so the cells along the boundary get valid values (neighbourhood operations
+    such as slope need the cells around them).
+
+    Parameters
+    ----------
+    area_name   : str    Name of the glacier
+    area_shp    : str    Path to the single-area polygon (from select_area_shp)
+    buffer_m    : float  Buffer distance in metres; 0 returns area_shp unchanged
+    outputs_dir : str    Base outputs directory (e.g. config paths.outputs_1m)
+
+    Returns
+    -------
+    str  Path to the buffered polygon shapefile (or area_shp if buffer_m is 0)
+    """
+    if not buffer_m:
+        return area_shp
+    buffer_shp = f"{outputs_dir}/{area_name}/{area_name}_select_buffer{int(buffer_m)}m.shp"
+    arcpy.analysis.Buffer(in_features=area_shp, out_feature_class=buffer_shp,
+                          buffer_distance_or_field=f"{buffer_m} Meters")
+    return buffer_shp
 
 
 def clip_ortho(area_name, area_shp, ortho_path, outputs_dir):

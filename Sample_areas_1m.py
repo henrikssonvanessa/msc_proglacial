@@ -1,21 +1,38 @@
 """
-Step 4c — Sample terrain variables + TRI/SWI + predicted vegetation at 1 m.
+Step 4 (1 m) — Sample terrain variables + TRI/SWI + predicted vegetation at 1 m.
 
 Split out from Variable_calculation.py so terrain variables can be computed
 (and inspected) independently of the predicted vegetation raster — this is
 the only script in the 1 m pipeline that needs Veg_RF_polygon_cv.py's output.
-Run this after both Variable_calculation.py (terrain variables) and
-Veg_RF_polygon_cv.py (predicted vegetation) have been run for the areas you
-want sampled.
+Run this after Variable_calculation.py (terrain variables),
+Veg_RF_polygon_cv.py (predicted vegetation) and, if TRI/SWI are enabled,
+Compute_TRI_SWI.py have been run for the areas you want sampled.
 
 For each study area, calls High_res_script.py's sample_areas():
   - Resamples the predicted vegetation raster to the target analysis
-    resolution and adds it, along with TRI/SWI (each skippable via config),
-    to the terrain variable rasters Variable_calculation.py already produced
-  - Creates stratified sample points and extracts all variable values,
-    producing {area_name}_samples.shp — the input RF_block_test.py reads
+    resolution (terrain_variables.dem_resample_target_m) and adds it, along
+    with TRI/SWI (each skippable via config), to the terrain variable rasters
+    Variable_calculation.py already produced
+  - Creates stratified random sample points (equal numbers per vegetation class:
+    high_res_sampling.sample_fraction of the smaller class, capped at
+    sample_max_per_class, at least min_sample_distance_m apart) and extracts all
+    variable values, producing {area_name}_samples.shp — the input
+    RF_block_test_auc.py reads (with RESOLUTION = 1)
 
-All paths, TRI/SWI toggles, and sampling settings are read from config.yaml.
+Sampled variables:
+  - Always: the terrain variables from Variable_calculation.py (slope, aspect
+    sin/cos, hillshade, landforms, distance, curvature, elevation) and the
+    resampled vegetation raster. Whether Slope, Hillshade and Landforms are used
+    as model features is decided later by features.use_slope / use_hillshade /
+    use_landforms, so changing those does not require re-sampling.
+  - Optional, via features.use_tri / use_swi: TRI and SWI, the rasters computed
+    by Compute_TRI_SWI.py (SAGA GIS) in paths.tri_swi_1m_dir. The sample
+    shapefile's columns depend on which of these were sampled, so
+    RF_block_test_auc.py must be run with the same toggles — re-run this script
+    whenever you change use_tri / use_swi.
+
+All paths, the TRI/SWI toggles and the sampling settings are read from
+config.yaml. Temporary intermediates go to paths.scratch_gdb.
 
 Requires: arcpy (ArcGIS Pro with Spatial Analyst and Image Analyst extensions), PyYAML
 """
