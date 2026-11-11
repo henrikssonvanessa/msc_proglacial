@@ -73,6 +73,16 @@ study_areas:
   # Leave empty ([]) to process all areas as usual.
   only: []
 
+# Names shown in figures where the shapefile's ASCII name needs its Swedish characters back
+# (RF_combined_figures.py, geodiversity_index_HL.py, geodiversity_index_PCA.py). Areas not
+# listed are shown with underscores replaced by spaces.
+display_names:
+  Karsa: "Kårsa"
+  Parte: "Pårte"
+  Storglaciaren: "Storglaciären"
+  Unna_Raita: "Unna Räita"
+  Ballinriehppe_III: "Ballinriehppe"
+
 # Which pre-computed Sentinel-2 snow-cover composite tile covers each area (Low_res_script.py)
 snow_file_lookup:
   Suottas: "T33WXQ_snow_cover.tif"
@@ -183,6 +193,10 @@ saga:
 
 geodiversity:
   window_size: 10                # pixels, sliding-window size for landform diversity (H&L method)
+  # Subfolder of each area's Geodiversity folder where geodiversity_index_HL.py / _PCA.py write
+  # their index rasters and geodiv_veg_all_areas.py reads them. Kept apart so the sampling
+  # scripts, which treat every .tif directly in the Geodiversity folder as a predictor, don't pick them up.
+  index_subfolder: "Geodiversity_index"
   pca_feature_cols: ["Curvature", "Landforms", "TRI", "SWI"]
   # Filename patterns for the manually-generated TRI/SWI rasters (paths.tri_swi_1m_dir /
   # paths.tri_swi_20m_dir); {area} is replaced with the glacier name.

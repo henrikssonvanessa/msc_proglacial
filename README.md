@@ -62,6 +62,7 @@ script(s) read it.
 ├── config.yaml                # Central configuration: paths, study areas, model/CV
 │                               # settings, thresholds — edit this to adapt the pipeline
 ├── config_utils.py             # Loads config.yaml into an attribute-accessible object
+├── raster_utils.py             # Grid-matching helper for the geodiversity scripts (rasterio.warp doesn't load in the ArcGIS Pro env)
 ├── arcgis_functions.py         # Shared ArcPy helpers (per-area shapefile selection, orthophoto clipping)
 ├── Proglacial_project.py       # Step 0: clip source orthophotos to each study area
 ├── Veg_RF_polygon_cv.py        # Step 1: RF vegetation classification with polygon-based cross-validation
@@ -184,6 +185,7 @@ Then `RF_combined_figures.py` (set `RESOLUTION` at the top) for the combined fig
 - **PCA index**: composite of Curvature, Landforms, TRI, and SWI; computed at both 1 m and 20 m
 - Both indices classified into five levels (Very low to Very high)
 - These read TRI/SWI directly, so they need the rasters from step 3 regardless of the `features.*` toggles
+- The index rasters are written to `{area}/Geodiversity/Geodiversity_index/` (`geodiversity.index_subfolder`), not the Geodiversity folder itself, because the sampling scripts use every `.tif` directly in that folder as a predictor
 
 ### 7. Vegetation–Geodiversity Relationship (`geodiv_veg_all_areas.py`)
 - Point-biserial correlation between predicted vegetation and geodiversity indices across all study areas

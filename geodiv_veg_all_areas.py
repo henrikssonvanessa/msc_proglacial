@@ -37,7 +37,6 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 import rasterio
-from rasterio.warp import reproject, Resampling
 from rasterio.features import geometry_mask
 from scipy import stats
 from pathlib import Path
@@ -46,6 +45,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 from config_utils import load_config
+from raster_utils import align_to_grid
 
 cfg = load_config()
 os.chdir(cfg.paths.base_dir)
@@ -76,9 +76,6 @@ area_names  = [area.Glacier_na for area in study_areas.itertuples()]
 
 out_folder = Path(cfg.paths.outputs_1m) / "Geo_veg_relation"
 out_folder.mkdir(parents=True, exist_ok=True)
-
-FALLBACK_CRS = 'EPSG:3006'  # used when a raster file has no embedded CRS metadata
-
 
 def _apply_polygon_mask(arr, transform, shape, geometry):
     """
@@ -140,22 +137,23 @@ def load_raster_array(path, clip_geometry=None):
         return None
 
 
-def align_to_reference(path_ref, path_other, resampling=Resampling.nearest,
-                        clip_geometry=None):
+def align_to_reference(path_ref, path_other, bilinear=False, clip_geometry=None):
     """
-    Reproject path_other to match the pixel grid of path_ref.
+    Resample path_other to match the pixel grid of path_ref.
 
     Necessary when two rasters cover the same area but have different
     resolutions or slight alignment differences (e.g. 1 m vegetation vs
     1 m geodiversity index from a different origin). Nearest-neighbour is
     the default because the vegetation raster is categorical (1/2); bilinear
-    is used for continuous geodiversity arrays.
+    is used for continuous geodiversity arrays. All rasters are in SWEREF99 TM,
+    so only the cell positions are matched (rasterio.warp does not load in the
+    ArcGIS Pro environment).
 
     Parameters
     ----------
     path_ref      : str           Path to the reference raster (defines target grid)
-    path_other    : str           Path to the raster to be reprojected
-    resampling    : Resampling    Resampling method (default: nearest)
+    path_other    : str           Path to the raster to be resampled
+    bilinear      : bool          Bilinear instead of nearest-neighbour resampling
     clip_geometry : shapely/None  Optional polygon for masking after alignment
 
     Returns
@@ -165,7 +163,6 @@ def align_to_reference(path_ref, path_other, resampling=Resampling.nearest,
     with rasterio.open(path_ref) as ref_src:
         ref_shape     = (ref_src.height, ref_src.width)
         ref_transform = ref_src.transform
-        ref_crs       = ref_src.crs if ref_src.crs is not None else FALLBACK_CRS
 
     with rasterio.open(path_other) as src:
         arr    = src.read(1).astype(float)
@@ -174,16 +171,9 @@ def align_to_reference(path_ref, path_other, resampling=Resampling.nearest,
             arr[arr == nodata] = np.nan
         arr[arr == NODATA] = np.nan
 
-        # Only reproject if the grid does not already match the reference
+        # Only resample if the grid does not already match the reference
         if arr.shape != ref_shape or src.transform != ref_transform:
-            dst = np.full(ref_shape, np.nan, dtype=float)
-            reproject(
-                source=arr, destination=dst,
-                src_transform=src.transform, src_crs=src.crs,
-                dst_transform=ref_transform, dst_crs=ref_crs,
-                resampling=resampling
-            )
-            arr = dst
+            arr = align_to_grid(arr, src.transform, ref_shape, ref_transform, bilinear=bilinear)
 
     if clip_geometry is not None:
         arr = _apply_polygon_mask(arr, ref_transform, ref_shape, clip_geometry)
@@ -320,9 +310,11 @@ for area_row in study_areas.itertuples():
         if res_label == '1m':
             veg_path = f"{cfg.paths.predicted_vegetation_dir}/{area_name}_predicted_vegetation.tif"
 
-        hl_path            = f"{res_folder}/{area_name}/Geodiversity/{area_name}_geoindex_hl_{res_label}.tif"
-        ds_path            = f"{res_folder}/{area_name}/Geodiversity/{area_name}_geoindex_{res_label}.tif"
-        ds_classified_path = f"{res_folder}/{area_name}/Geodiversity/{area_name}_geoindex_classified_{res_label}.tif"
+        # Index rasters written by geodiversity_index_HL.py / _PCA.py
+        index_dir          = f"{res_folder}/{area_name}/Geodiversity/{cfg.geodiversity.index_subfolder}"
+        hl_path            = f"{index_dir}/{area_name}_geoindex_hl_{res_label}.tif"
+        ds_path            = f"{index_dir}/{area_name}_geoindex_{res_label}.tif"
+        ds_classified_path = f"{index_dir}/{area_name}_geoindex_classified_{res_label}.tif"
 
         # Load vegetation raster clipped to this area's polygon
         veg_arr = load_raster_array(veg_path, clip_geometry=area_geom)
@@ -340,7 +332,7 @@ for area_row in study_areas.itertuples():
             # Align H&L grid to vegetation grid if they differ (e.g. due to
             # different origins from ArcPy vs rasterio outputs)
             if hl_arr.shape != veg_arr.shape:
-                hl_arr = align_to_reference(veg_path, hl_path, Resampling.bilinear,
+                hl_arr = align_to_reference(veg_path, hl_path, bilinear=True,
                                             clip_geometry=area_geom)
 
             # Point-biserial r: vegetation (binary) ~ H&L index (continuous)
@@ -362,7 +354,7 @@ for area_row in study_areas.itertuples():
         ds_arr = load_raster_array(ds_path, clip_geometry=area_geom)
         if ds_arr is not None:
             if ds_arr.shape != veg_arr.shape:
-                ds_arr = align_to_reference(veg_path, ds_path, Resampling.bilinear,
+                ds_arr = align_to_reference(veg_path, ds_path, bilinear=True,
                                             clip_geometry=area_geom)
 
             # Point-biserial r: vegetation (binary) ~ dos Santos index (continuous)

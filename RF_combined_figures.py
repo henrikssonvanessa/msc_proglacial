@@ -3,7 +3,7 @@
 """
 Combined figures across all study areas: variable-ranking heatmaps and partial dependence.
 
-Reads the summary CSVs written by RF_block_test_auc.py and makes three figures
+Reads the summary CSVs written by RF_block_test_auc.py and makes four figures
 in {outputs}/Figures/:
 
   1. all_areas_rank_auc_heldout_{R}m.png
@@ -15,6 +15,11 @@ in {outputs}/Figures/:
   3. all_areas_pdp_{R}m.png
        Partial dependence of vegetation probability, one panel per variable, one thin
        line per study area plus a mean trend (pdp_curves.csv)
+  4. all_areas_rank_difference_{R}m.png
+       Difference between the two rank heatmaps: vegetation-recall rank minus held-out
+       AUC rank. Positive = the variable ranks higher under held-out AUC, negative =
+       higher under recall. Ranks are compared, not the importance values, because
+       the two measures are in different units.
 
 The variables shown are whatever the CSVs contain, i.e. those used when
 RF_block_test_auc.py was run (the features.use_* toggles in config.yaml). Re-run
@@ -61,13 +66,7 @@ PDP_FONT     = ['Times New Roman', 'DejaVu Serif']
 AREA_LINE_COLOR = '#f2b98d'
 MEAN_LINE_COLOR = '#d62728'
 # The outlines shapefile uses ASCII area names; restore the Swedish characters for the figures
-DISPLAY_NAMES = {
-    "Karsa": "Kårsa",
-    "Parte": "Pårte",
-    "Storglaciaren": "Storglaciären",
-    "Unna_Raita": "Unna Räita",
-    "Ballinriehppe_III": "Ballinriehppe III",
-}
+DISPLAY_NAMES = vars(cfg.display_names)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -97,19 +96,23 @@ def caution_note():
     return f"* Fewer than {MIN_BLOCKS_FOR_CONFIDENCE} spatial blocks — interpret with caution"
 
 
-def plot_rank_heatmap(csv_path, title, out_path, low_block_areas=frozenset()):
-    """Rank heatmap: rows = variables (best average rank first), columns = areas."""
+def load_ranks(csv_path):
+    """Importance ranks from a summary CSV: rows = areas (alphabetical), columns = variables."""
     df = pd.read_csv(csv_path)
     mean_cols = [c for c in df.columns if c.endswith('_mean')]
-    features = [c[:-len('_mean')] for c in mean_cols]
 
     imp = df[mean_cols].copy()
-    imp.columns = features
+    imp.columns = [c[:-len('_mean')] for c in mean_cols]
     imp.index = df['area']
     imp = imp.loc[sorted(imp.index, key=area_label)]           # areas alphabetical
 
     # Rank 1 = largest importance in that area; ties share the better rank
-    ranks = imp.rank(axis=1, ascending=False, method='min')
+    return imp.rank(axis=1, ascending=False, method='min')
+
+
+def plot_rank_heatmap(csv_path, title, out_path, low_block_areas=frozenset()):
+    """Rank heatmap: rows = variables (best average rank first), columns = areas."""
+    ranks = load_ranks(csv_path)
     order = ranks.mean(axis=0).sort_values().index.tolist()     # best average rank first
     ranks = ranks[order]
 
@@ -145,6 +148,55 @@ def plot_rank_heatmap(csv_path, title, out_path, low_block_areas=frozenset()):
 
         plt.tight_layout()
         if any(a in low_block_areas for a in ranks.index):
+            fig.text(0.5, -0.02, caution_note(), ha='center', va='top', fontsize=10, style='italic')
+        plt.savefig(out_path, dpi=150, bbox_inches='tight')
+        plt.close()
+    print(f"Saved {out_path.name}")
+
+
+def plot_rank_difference(auc_csv, recall_csv, title, out_path, low_block_areas=frozenset()):
+    """
+    Difference between the two rank heatmaps: vegetation-recall rank minus held-out AUC rank.
+
+    Positive (green) = the variable ranks higher under held-out AUC than under recall,
+    negative (red) = higher under recall. Rows are in the same order as the AUC heatmap.
+    """
+    ranks_auc = load_ranks(auc_csv)
+    order = ranks_auc.mean(axis=0).sort_values().index.tolist()
+    diff = (load_ranks(recall_csv) - ranks_auc)[order]
+
+    data = diff.T.values                                        # (n_features, n_areas)
+    n_features, n_areas = data.shape
+    vmax = max(1, int(np.nanmax(np.abs(data))))
+
+    cmap = plt.get_cmap('RdYlGn').copy()                        # green = higher rank under AUC
+    cmap.set_bad(color='lightgrey')
+
+    with plt.rc_context({'font.family': HEATMAP_FONT, 'font.size': 12}):
+        fig, ax = plt.subplots(figsize=(max(6, n_areas * 0.6 + 1), max(5, n_features * 0.5 + 1)))
+        im = ax.imshow(np.ma.masked_invalid(data), aspect='auto', cmap=cmap, vmin=-vmax, vmax=vmax)
+
+        ax.set_xticks(range(n_areas))
+        ax.set_xticklabels([area_label(a) + ('*' if a in low_block_areas else '')
+                            for a in diff.index], rotation=45, ha='right', fontsize=11)
+        ax.set_yticks(range(n_features))
+        ax.set_yticklabels([feature_label(f) for f in order], fontsize=11)
+        ax.set_xlabel("Study area")
+        ax.set_title(title)
+
+        for row in range(n_features):
+            for col in range(n_areas):
+                val = data[row, col]
+                ax.text(col, row, '–' if np.isnan(val) else f"{int(val):+d}" if val else "0",
+                        ha='center', va='center', fontsize=10, color='black')
+
+        cbar = fig.colorbar(im, ax=ax, shrink=0.8)
+        cbar.set_label("Rank difference (recall rank − AUC rank)\n"
+                       "positive = ranks higher under held-out AUC")
+        cbar.set_ticks(range(-vmax, vmax + 1))
+
+        plt.tight_layout()
+        if any(a in low_block_areas for a in diff.index):
             fig.text(0.5, -0.02, caution_note(), ha='center', va='top', fontsize=10, style='italic')
         plt.savefig(out_path, dpi=150, bbox_inches='tight')
         plt.close()
@@ -240,6 +292,14 @@ def main():
             print(f"Skipping {fig_name} — {csv_path} not found (run RF_block_test_auc.py first).")
             continue
         plot_fn(csv_path, title, fig_folder / fig_name, low_block_areas)
+
+    auc_csv, recall_csv = csv_folder / "perm_importance_auc_heldout.csv", csv_folder / "perm_importance_veg_recall.csv"
+    if auc_csv.exists() and recall_csv.exists():
+        plot_rank_difference(auc_csv, recall_csv,
+                             f"Variable Ranking Difference {RESOLUTION} m — Recall vs. ROC AUC (held-out blocks)",
+                             fig_folder / f"all_areas_rank_difference_{r}.png", low_block_areas)
+    else:
+        print(f"Skipping all_areas_rank_difference_{r}.png — needs both importance CSVs.")
 
 
 if __name__ == "__main__":

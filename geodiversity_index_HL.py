@@ -30,7 +30,7 @@ Geodiversity = normalised landform diversity × normalised terrain roughness (TR
 5. The index is classified into 5 levels using global mean ± 0.5/1.5 SD:
      1 = Very low, 2 = Low, 3 = Medium, 4 = High, 5 = Very high
 
-Outputs (per resolution, per area):
+Outputs (per resolution, per area), in {area}/Geodiversity/{geodiversity.index_subfolder}/:
   {area}_geoindex_hl_{res}.tif            — continuous index (float32)
   {area}_geoindex_hl_classified_{res}.tif — 5-class index (int16)
   Figures/Geodiversity/geodiversity_index_hl_{res}.png — overview figure
@@ -43,7 +43,6 @@ import os
 import numpy as np
 import geopandas as gpd
 import rasterio
-from rasterio.warp import reproject, Resampling
 from scipy.ndimage import generic_filter
 from pathlib import Path
 import matplotlib
@@ -51,6 +50,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 from config_utils import load_config, resolve_path
+from raster_utils import align_to_grid
 
 cfg = load_config()
 os.chdir(cfg.paths.base_dir)
@@ -71,6 +71,7 @@ TRI_SWI_1M_DIR = resolve_path(cfg, cfg.paths.tri_swi_1m_dir)
 TRI_SWI_20M_DIR = resolve_path(cfg, cfg.paths.tri_swi_20m_dir)
 TRI_FILENAME_1M = cfg.geodiversity.tri_filename_1m
 TRI_FILENAME_20M = cfg.geodiversity.tri_filename_20m
+DISPLAY_NAMES = vars(cfg.display_names)   # area names with Swedish characters, for figure titles
 # ─────────────────────────────────────────────────────────────────────────────
 
 study_areas = gpd.read_file(cfg.paths.outlines_shp)
@@ -97,22 +98,14 @@ def load_raster(path):
 def align_to_reference(src_arr, src_transform, src_crs,
                        ref_shape, ref_transform, ref_crs):
     """
-    Reproject src_arr to match the reference grid (shape, transform, CRS).
+    Resample src_arr (bilinear) to match the reference grid (shape, transform).
 
     Used to ensure TRI and landform diversity rasters are on exactly the same
-    pixel grid before multiplying them together.
+    pixel grid before multiplying them together. The CRS arguments are not used:
+    all rasters are in SWEREF99 TM, so only the cell positions are matched
+    (rasterio.warp does not load in the ArcGIS Pro environment).
     """
-    dst = np.full(ref_shape, np.nan, dtype=float)
-    reproject(
-        source=src_arr,
-        destination=dst,
-        src_transform=src_transform,
-        src_crs=src_crs,
-        dst_transform=ref_transform,
-        dst_crs=ref_crs,
-        resampling=Resampling.bilinear
-    )
-    return dst
+    return align_to_grid(src_arr, src_transform, ref_shape, ref_transform, bilinear=True)
 
 
 def get_tri_path(res_folder, area_name):
@@ -323,17 +316,20 @@ for res_label, res_folder in RESOLUTIONS.items():
             classified[(geoindex >= bounds[k]) & (geoindex < bounds[k+1])] = k + 1
         classified[np.isnan(geoindex)] = NODATA_VAL
 
+        # Index rasters go in their own subfolder so the sampling scripts, which use
+        # every .tif directly in the Geodiversity folder as a predictor, don't pick them up
+        index_dir = Path(res_folder) / area_name / "Geodiversity" / cfg.geodiversity.index_subfolder
+        index_dir.mkdir(parents=True, exist_ok=True)
+
         # Save continuous index
-        out_cont = Path(res_folder) / area_name / "Geodiversity" / \
-                   f"{area_name}_geoindex_hl_{res_label}.tif"
+        out_cont = index_dir / f"{area_name}_geoindex_hl_{res_label}.tif"
         with rasterio.open(out_cont, 'w', **meta) as dst:
             dst.write(geoindex.astype('float32'), 1)
 
         # Save classified index
         meta_class = meta.copy()
         meta_class['dtype'] = 'int16'
-        out_class = Path(res_folder) / area_name / "Geodiversity" / \
-                    f"{area_name}_geoindex_hl_classified_{res_label}.tif"
+        out_class = index_dir / f"{area_name}_geoindex_hl_classified_{res_label}.tif"
         with rasterio.open(out_class, 'w', **meta_class) as dst:
             dst.write(classified.astype('int16'), 1)
 
@@ -353,7 +349,8 @@ for res_label, res_folder in RESOLUTIONS.items():
     for i, (area_name, geoindex) in enumerate(geoindex_maps.items()):
         ax = axes_flat[i]
         im = ax.imshow(geoindex, cmap=cmap, vmin=vmin, vmax=vmax)
-        ax.set_title(area_name.replace("_", " "), fontsize=10, fontweight='bold')
+        ax.set_title(DISPLAY_NAMES.get(area_name, area_name.replace("_", " ")),
+                     fontsize=10, fontweight='bold')
         ax.axis('off')
         # Zoom each subplot to the non-NaN bounding box to remove empty space
         valid_rows = np.any(~np.isnan(geoindex), axis=1)
