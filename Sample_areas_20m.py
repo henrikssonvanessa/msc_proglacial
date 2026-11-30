@@ -1,5 +1,5 @@
 """
-Step 4 (20 m) — Sample terrain variables + TRI/SWI + snow + predicted vegetation at 20 m.
+Step 4 (20 m) — Sample terrain variables + TRI/SWI + predicted vegetation at 20 m.
 
 Split out from Low_res_script.py so terrain variables can be computed (and
 inspected) independently of the predicted vegetation raster — this is the
@@ -24,15 +24,14 @@ Sampled variables:
     vegetation raster. Whether Slope, Hillshade and Landforms are used as model
     features is decided later by features.use_slope / use_hillshade /
     use_landforms, so changing those does not require re-sampling.
-  - Optional, via features.use_tri / use_swi / use_snow: TRI, SWI and snow
-    cover. TRI and SWI are the rasters computed by Compute_TRI_SWI.py (SAGA GIS)
-    in paths.tri_swi_20m_dir; snow cover is a Sentinel-2-derived fraction
-    raster. The sample shapefile's columns depend on which of these were
-    sampled, so RF_block_test_auc.py must be run with the same toggles —
-    re-run this script whenever you change use_tri / use_swi / use_snow.
+  - Optional, via features.use_tri / use_swi: TRI and SWI, the rasters
+    computed by Compute_TRI_SWI.py (SAGA GIS) in paths.tri_swi_20m_dir. The
+    sample shapefile's columns depend on which of these were sampled, so
+    RF_block_test_auc.py must be run with the same toggles — re-run this
+    script whenever you change use_tri / use_swi.
 
-All paths, the vegetation threshold, the snow-file lookup, the toggles and the
-sampling settings are read from config.yaml. Temporary intermediates go to
+All paths, the vegetation threshold, the toggles and the sampling settings are
+read from config.yaml. Temporary intermediates go to
 paths.scratch_gdb.
 
 Requires: arcpy (ArcGIS Pro with Spatial Analyst and Image Analyst extensions), PyYAML
@@ -62,18 +61,13 @@ arcpy.env.scratchWorkspace = resolve_path(cfg, cfg.paths.scratch_gdb)
 # ── CONFIG ────────────────────────────────────────────────────────────────────
 USE_TRI  = cfg.features.use_tri
 USE_SWI  = cfg.features.use_swi
-USE_SNOW = cfg.features.use_snow
 TARGET_RESOLUTION = cfg.low_res.target_resolution    # output pixel size in metres
 VEG_THRESHOLD     = cfg.low_res.veg_fraction_threshold  # min vegetation fraction to classify a cell as vegetated
-SNOW_DIR          = resolve_path(cfg, cfg.paths.snow_cover_dir)
 TRI_SWI_DIR       = resolve_path(cfg, cfg.paths.tri_swi_20m_dir)
 ARCGIS_TOOLBOX_PATH = cfg.paths.arcgis_toolbox_data_management
 PREDICTED_VEGETATION_DIR = resolve_path(cfg, cfg.paths.predicted_vegetation_dir)
 OUTPUTS_20M_DIR   = cfg.paths.outputs_20m
 # ─────────────────────────────────────────────────────────────────────────────
-
-# Lookup: which Sentinel-2 snow cover tile covers each study area
-SNOW_FILE_LOOKUP = vars(cfg.snow_file_lookup)
 
 shp_path = cfg.paths.outlines_shp
 study_areas = gpd.read_file(shp_path)
@@ -82,10 +76,10 @@ if cfg.study_areas.only:
     study_areas = study_areas[study_areas["Glacier_na"].isin(cfg.study_areas.only)]
 
 
-def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_dem_path, snow_file_path,
+def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_dem_path,
                         tri_file_path, swi_file_path, predicted_vegetation_dir, arcgis_toolbox_path,
                         veg_threshold=0.3, sample_fraction=0.50, sample_min_per_class=50,
-                        sample_max_per_class=500, use_tri=True, use_swi=True, use_snow=True):
+                        sample_max_per_class=500, use_tri=True, use_swi=True):
     """
     Create a binary low-resolution vegetation raster, then extract all predictor values.
 
@@ -98,7 +92,7 @@ def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_
     Step 3: Apply threshold: fraction >= veg_threshold → classified as vegetation (1),
             else non-vegetation (2)
 
-    TRI, SWI, and snow cover are loaded directly from pre-computed rasters
+    TRI and SWI are loaded directly from pre-computed rasters
     rather than derived from the DEM, because they were computed by SAGA GIS
     on the target-resolution DEM using algorithms not available in ArcPy.
 
@@ -115,7 +109,6 @@ def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_
     target_resolution  : int   Pixel size in metres
     resampled_dem_path : str   Path to the resampled DEM (snap raster reference;
                                produced by Low_res_script.py)
-    snow_file_path     : str   Path to the snow cover raster for this area
     tri_file_path      : str   Path to the pre-computed TRI raster
     swi_file_path      : str   Path to the pre-computed SWI raster
     predicted_vegetation_dir : str  Directory holding the 0.4 m predicted vegetation
@@ -131,8 +124,6 @@ def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_
                               must match the toggle used when rf_vegetation_20m.py reads the result.
     use_swi            : bool Include the SWI raster as a predictor (config: features.use_swi).
                               Same caveat as use_tri.
-    use_snow           : bool Include the snow cover raster as a predictor (config: features.use_snow).
-                              Same caveat as use_tri. snow_file_path may be None when False.
     """
     target_resolution = int(target_resolution)
 
@@ -200,16 +191,13 @@ def sample_areas_lowres(geodiv_out_dir, area_name, target_resolution, resampled_
         if file.endswith(".tif") and file not in exclude:
             variables_files_list.append(Raster(os.path.join(variables_folder, file)))
 
-    # Add TRI, SWI and snow cover — loaded directly from source. Each is
-    # skippable via config (features.use_tri / use_swi / use_snow) when that
-    # raster isn't available yet; rf_vegetation_20m.py must use the same
-    # toggles to match the resulting column layout.
+    # Add TRI and SWI — loaded directly from source. Each is skippable via
+    # config (features.use_tri / use_swi) when that raster isn't available yet;
+    # the RF scripts must use the same toggles to match the column layout.
     if use_tri:
         variables_files_list.append(Raster(tri_file_path))
     if use_swi:
         variables_files_list.append(Raster(swi_file_path))
-    if use_snow:
-        variables_files_list.append(Raster(snow_file_path))
 
     # Minimum spacing between sample points = 1 pixel at target resolution
     min_distance_m = target_resolution * 1
@@ -246,27 +234,19 @@ for area in study_areas.itertuples():
     # must already exist; run Low_res_script.py first if it doesn't.
     resampled_dem_path = str(geodiv_out_dir / f"{area_name}_DEM_{TARGET_RESOLUTION}m.tif")
 
-    snow_file_path = None
-    if USE_SNOW:
-        if area_name not in SNOW_FILE_LOOKUP:
-            print(f"  ⚠ No snow file defined for {area_name} — skipping.")
-            continue
-        snow_file_path = os.path.join(SNOW_DIR, SNOW_FILE_LOOKUP[area_name])
-
     tri_file_path  = os.path.join(TRI_SWI_DIR, cfg.geodiversity.tri_filename_20m.format(area=area_name))
     swi_file_path  = os.path.join(TRI_SWI_DIR, cfg.geodiversity.swi_filename_20m.format(area=area_name))
 
     print(f"\nProcessing: {area_name}")
-    print(f"  Snow file: {SNOW_FILE_LOOKUP[area_name] if USE_SNOW else '(skipped)'}")
 
     # Aggregate vegetation, apply threshold, sample all variables
     sample_areas_lowres(str(geodiv_out_dir), area_name,
                         TARGET_RESOLUTION, resampled_dem_path,
-                        snow_file_path, tri_file_path, swi_file_path,
+                        tri_file_path, swi_file_path,
                         PREDICTED_VEGETATION_DIR, ARCGIS_TOOLBOX_PATH,
                         veg_threshold=VEG_THRESHOLD,
                         sample_fraction=cfg.low_res.sample_fraction,
                         sample_min_per_class=cfg.low_res.sample_min_per_class,
                         sample_max_per_class=cfg.low_res.sample_max_per_class,
-                        use_tri=USE_TRI, use_swi=USE_SWI, use_snow=USE_SNOW)
+                        use_tri=USE_TRI, use_swi=USE_SWI)
     print("  Study area sampled.")

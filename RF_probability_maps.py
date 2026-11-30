@@ -37,7 +37,7 @@ that the rasters reproduce the values stored in the sample shapefile (this catch
 changed toggles or a stale sample file).
 
 Requires the same inputs as RF_block_test_auc.py (re-run the sampling if you changed
-features.use_tri / use_swi / use_snow) plus the terrain rasters in the Geodiversity folder.
+features.use_tri / use_swi) plus the terrain rasters in the Geodiversity folder.
 
 Requires: scikit-learn, rasterio, geopandas, pandas, numpy, PyYAML
 """
@@ -62,8 +62,8 @@ os.chdir(cfg.paths.base_dir)
 print(os.getcwd())
 
 # ── CONFIG ────────────────────────────────────────────────────────────────────
-AREA       = "Isfall"   # Glacier_na of the study area to map; None = every area selected in config.yaml
-RESOLUTION = 1          # 1 or 20 — which resolution's samples and rasters to use
+AREA       = None   # Glacier_na of the study area to map; None = every area selected in config.yaml
+RESOLUTION = 20          # 1 or 20 — which resolution's samples and rasters to use
 if RESOLUTION not in (1, 20):
     raise ValueError("RESOLUTION must be 1 or 20")
 OUTPUTS_DIR = cfg.paths.outputs_1m if RESOLUTION == 1 else cfg.paths.outputs_20m
@@ -84,13 +84,13 @@ if cfg.features.use_tri:
 if cfg.features.use_swi:
     OPTIONAL_FEATURE_COLS.append('SWI')
 
+# These name every column in the sample file, including variables the model doesn't use
+# (Hillshade and Landforms are always sampled). The model features are feature_cols below.
 if RESOLUTION == 1:
     BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
                          'Distance', 'Hillshade', 'Landforms', 'Slope']
     ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS + ['Vegetation']
 else:
-    if cfg.features.use_snow:
-        OPTIONAL_FEATURE_COLS.append('Snow_cover')
     BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
                          'Distance', 'Hillshade', 'Landforms', 'Vegetation', 'Slope']
     ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS
@@ -108,8 +108,6 @@ if cfg.features.use_hillshade:
 if cfg.features.use_slope:
     feature_cols.append('Slope')
 feature_cols += OPTIONAL_FEATURE_COLS
-
-SNOW_FILE_LOOKUP = vars(cfg.snow_file_lookup)
 
 study_areas = gpd.read_file(cfg.paths.outlines_shp)
 study_areas = study_areas.drop(index=cfg.study_areas.exclude_indices)
@@ -129,8 +127,6 @@ def feature_raster_path(feature, area_name, geodiv_dir):
         pattern = getattr(cfg.geodiversity, f"{feature.lower()}_filename_{RESOLUTION}m")
         tri_swi_dir = cfg.paths.tri_swi_1m_dir if RESOLUTION == 1 else cfg.paths.tri_swi_20m_dir
         return Path(resolve_path(cfg, tri_swi_dir)) / pattern.format(area=area_name)
-    if feature == 'Snow_cover':
-        return Path(resolve_path(cfg, cfg.paths.snow_cover_dir)) / SNOW_FILE_LOOKUP[area_name]
     return geodiv_dir / f"{area_name}_{feature.lower()}.tif"   # distance, slope, aspect_sin, ...
 
 

@@ -13,6 +13,9 @@ paths:
   base_dir: "C:/TEMP/Vanessa_Henriksson/Proglacial_project"             # root working directory (scripts chdir here)
   outlines_shp: "Data/Study_areas/proglacial_outlines_new.shp"        # master study-area polygons
   glacier_shp: "Data/Study_areas/glacier_polygon.shp"             # glacier polygons (distance-from-glacier calc)
+  glacier_outlines_08: "Data/Hamre/08.shp"                        # glacier outlines (Hamre, 08); used by Study_area_stats.py for glacier area / ice volume
+  ice_thickness_tif: "Data/Ice thickness/all_thk_v11.0_25833.tif"  # modelled ice thickness (m), 100 m grid, EPSG:25833 (Frank & van Pelt 2024); used by Study_area_stats.py
+  fronts_gdb: "GIS/1960_fronts.gdb"                               # 1960 glacier front lines (layer Fronts_1960, field Glacier); used by Front_zones_1960.py
   lookup_table_gd: "Data/Study_areas/lookup_table_gd.csv"  # per-area sun azimuth/altitude (for hillshade)
   lookup_table_ortho: "Data/Study_areas/lookup_table.csv"  # per-area orthophoto source path (column: ortho); read by Proglacial_project.py
   training_gdb: "Data/gdb/training_data_LIA.gdb"
@@ -30,7 +33,6 @@ paths:
   # — matched by "{area_name}_DSM" prefix in High_res_script.py's mosaic_dem(),
   # so the year suffix doesn't need to be listed here.
   dem_tiles_dir: "Data/DSM/Mosaics"
-  snow_cover_dir: "Data/Snow_data"
   # TRI and SWI rasters, one flat folder per resolution. Written by
   # Compute_TRI_SWI.py (via SAGA GIS) from the DEMs Variable_calculation.py /
   # Low_res_script.py already produced; can also be generated manually in
@@ -83,41 +85,21 @@ display_names:
   Unna_Raita: "Unna Räita"
   Ballinriehppe_III: "Ballinriehppe"
 
-# Which pre-computed Sentinel-2 snow-cover composite tile covers each area (Low_res_script.py)
-snow_file_lookup:
-  Suottas: "T33WXQ_snow_cover.tif"
-  Vartas: "T33WXQ_snow_cover.tif"
-  Mikka: "T33WXQ_snow_cover.tif"
-  Ruotes: "T33WXQ_snow_cover.tif"
-  Parte: "T33WXQ_snow_cover.tif"
-  Karsa: "T33WXR_snow_cover.tif"
-  Riuko: "T33WXR_snow_cover.tif"
-  Gallan: "T33WXR_snow_cover.tif"
-  Unna_Raita: "T33WXR_snow_cover.tif"
-  Vaktpost: "T33WXR_snow_cover.tif"
-  Storglaciaren: "T33WXR_snow_cover.tif"
-  Isfall: "T33WXR_snow_cover.tif"
-  Ballinriehppe_III: "T33WXR_snow_cover.tif"
-  Rabots: "T33WXR_snow_cover.tif"
-  Stuorra: "Stuorra_snow_cover.tif"
-  Helags: "Helags_snow_cover.tif"
-
 features:
-  # Toggle optional predictor layers on/off. use_tri/use_swi/use_snow control
-  # whether that layer is SAMPLED at all — set to false to skip a layer whose
-  # source rasters aren't available yet (e.g. TRI/SWI not regenerated for a new
-  # area, or snow cover not computed) so the rest of the pipeline can still be
-  # smoke-tested end to end. Read by Sample_areas_1m.py (1 m sampling),
+  # Toggle optional predictor layers on/off. use_tri/use_swi control whether
+  # that layer is SAMPLED at all — set to false to skip a layer whose source
+  # rasters aren't available yet (e.g. TRI/SWI not regenerated for a new
+  # area) so the rest of the pipeline can still be smoke-tested end to end.
+  # Read by Sample_areas_1m.py (1 m sampling),
   # Sample_areas_20m.py (20 m sampling) and RF_block_test_auc.py (both
   # resolutions). Re-run sampling AND the RF script together whenever you
-  # change these three — the sample shapefile's columns depend on which layers
+  # change these two — the sample shapefile's columns depend on which layers
   # were included at sampling time, so a stale shapefile sampled with
   # different toggles will not match. NOTE: geodiversity_index_HL.py/PCA.py
   # are not affected by any of these toggles — they read TRI/SWI directly and
   # need real rasters to run at all.
   use_tri: false
   use_swi: true
-  use_snow: false    # 20 m only (Sample_areas_20m.py / RF_block_test_auc.py with RESOLUTION = 20)
   # Slope, Hillshade and Landforms are always sampled (they're base terrain
   # variables), so use_slope / use_hillshade / use_landforms only control whether
   # they're included as MODEL features — no re-sampling needed when you change

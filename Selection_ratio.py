@@ -28,7 +28,7 @@ the statistical model's predictions align with the raw habitat use patterns.
 
 The script handles four resolution modes (set RESOLUTION at top):
   1  → 1 m model  (10 features, all study areas)
-  20 → 20 m model (11 features including Snow_cover, all study areas)
+  20 → 20 m model (10 features, all study areas)
   '5mm'  → drone model at 5 mm (Kårsa only, no Distance)
   '12cm' → drone model at 12 cm (Kårsa only)
 
@@ -97,14 +97,14 @@ elif RESOLUTION == 20:
                      'Curvature', 'Aspect_cos', 'Hillshade']
     if cfg.features.use_slope:
         feature_cols.append('Slope')
-    feature_cols += ['TRI', 'SWI', 'Snow_cover']
+    feature_cols += ['TRI', 'SWI']
     new_names     = {
         "v_raster_1": "Aspect_cos", "v_raster_2": "Aspect_sin",
         "v_raster_3": "Curvature",  "v_raster_4": "Elevation",
         "v_raster_5": "Distance",   "v_raster_6": "Hillshade",
         "v_raster_7": "Landforms",  "v_raster_8": "Vegetation",
         "v_raster_9": "Slope",      "v_raste_10": "TRI",
-        "v_raste_11": "SWI",        "v_raste_12": "Snow_cover",
+        "v_raste_11": "SWI",
     }
     veg_values    = [1, 2]
     veg_recode    = {1: 1, 2: 0}

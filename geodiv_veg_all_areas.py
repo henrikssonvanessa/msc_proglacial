@@ -195,12 +195,14 @@ def point_biserial_corr(veg_arr, geodiv_arr):
 
     Parameters
     ----------
-    veg_arr    : ndarray  Binary vegetation raster (1 = vegetated)
+    veg_arr    : ndarray  Vegetation raster with its original codes (1 = vegetated,
+                          2 = non-vegetated); recoded here to 1 / 0
     geodiv_arr : ndarray  Continuous geodiversity index (same grid as veg_arr)
 
     Returns
     -------
-    tuple  (r, p, n) — correlation coefficient, p-value, sample size
+    tuple  (r, p, n) — correlation coefficient (positive = higher index values
+           on vegetated pixels), p-value, sample size
            Returns (nan, nan, 0) if fewer than 10 valid pixels are available.
     """
     # Keep only pixels where both arrays have valid (non-NaN) values
@@ -217,7 +219,9 @@ def point_biserial_corr(veg_arr, geodiv_arr):
         veg_flat = veg_flat[idx]
         geo_flat = geo_flat[idx]
 
-    r, p = stats.pointbiserialr(veg_flat, geo_flat)
+    # The raster codes are 1 = vegetated, 2 = non-vegetated. Correlating them as they
+    # are would reverse the sign of r, so vegetation must be the higher value.
+    r, p = stats.pointbiserialr((veg_flat == 1).astype(int), geo_flat)
     return round(r, 4), round(p, 6), len(veg_flat)
 
 

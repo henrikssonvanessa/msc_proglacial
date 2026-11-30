@@ -24,10 +24,9 @@ were lost. The delivered layers have the same extent as before; only the edge
 values are now valid. Compute_TRI_SWI.py reads the buffered {area}_DEM_clip.tif /
 {area}_DEM_fill.tif and clips the 20 m TRI/SWI back to the polygon too.
 
-Vegetation aggregation, snow cover integration, TRI/SWI, and sample
-extraction have been split out into Sample_areas_20m.py, so terrain variables
-can be computed — and inspected — independently of the predicted vegetation
-raster. Run Sample_areas_20m.py after both this script and
+Vegetation aggregation, TRI/SWI, and sample extraction have been split out
+into Sample_areas_20m.py, so terrain variables can be computed — and
+inspected — independently of the predicted vegetation raster. Run Sample_areas_20m.py after both this script and
 Veg_RF_polygon_cv.py have been run for the areas you want sampled.
 
 Outputs are written to: {paths.outputs_20m}/{area_name}/Geodiversity/

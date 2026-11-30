@@ -9,8 +9,8 @@ scored by ROC AUC, both on the refit model and on the held-out blocks of each
 block-CV fold (see "Permutation importance (ROC AUC)" below), grouped importance,
 and an export of the PDP curves. At 1 m it reads the Sample_areas_1m.py samples
 and uses the 200 m blocks; at 20 m it reads the Sample_areas_20m.py samples and
-uses the 400 m blocks (plus Snow_cover if features.use_snow). Outputs go to
-paths.outputs_1m or paths.outputs_20m accordingly.
+uses the 400 m blocks. Outputs go to paths.outputs_1m or paths.outputs_20m
+accordingly.
 
 Why spatial block cross-validation?
 ------------------------------------
@@ -36,9 +36,9 @@ For each study area:
 Features: Distance, Elevation, Aspect_sin, Aspect_cos and Curvature, plus the optional
 ones switched on in config.yaml: features.use_landforms / use_hillshade / use_slope
 (always sampled, so toggling them only changes the model — no re-sampling needed) and
-features.use_tri / use_swi, plus use_snow at 20 m (these decide which layers are
-sampled, so Sample_areas_1m.py / Sample_areas_20m.py must be re-run with the same
-toggles first — the sample shapefile's columns depend on which layers were included
+features.use_tri / use_swi (these decide which layers are sampled, so
+Sample_areas_1m.py / Sample_areas_20m.py must be re-run with the same toggles
+first — the sample shapefile's columns depend on which layers were included
 at sampling time).
 
 Target: Vegetation (1=vegetated, recoded to 1; 2=non-vegetated, recoded to 0)
@@ -124,7 +124,7 @@ def grouped_auc_drop(est, x_test, y_test, cols, n_repeats, rng):
 # ArcPy's Sample tool names columns positionally (v_raster_1, v_raster_2, ...),
 # truncated to "v_raste_N" once N reaches two digits — so the mapping below must
 # match the order the rasters were sampled in, and move in lockstep with
-# features.use_tri / use_swi (/ use_snow at 20 m) in config.yaml and with which
+# features.use_tri / use_swi in config.yaml and with which
 # rasters the sampling script was actually run with (re-run it if you change
 # these after the fact).
 #
@@ -132,7 +132,7 @@ def grouped_auc_drop(est, x_test, y_test, cols, n_repeats, rng):
 #   TRI and SWI if enabled, then the vegetation target last.
 # 20 m (Sample_areas_20m.py): 9 fixed columns from the output folder listing
 #   (alphabetical, so the low-res vegetation raster lands between Landforms and
-#   Slope), then TRI, SWI and snow cover if enabled.
+#   Slope), then TRI and SWI if enabled.
 OPTIONAL_FEATURE_COLS = []
 if cfg.features.use_tri:
     OPTIONAL_FEATURE_COLS.append('TRI')
@@ -144,8 +144,6 @@ if RESOLUTION == 1:
                          'Distance', 'Hillshade', 'Landforms', 'Slope']
     ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS + ['Vegetation']
 else:
-    if cfg.features.use_snow:
-        OPTIONAL_FEATURE_COLS.append('Snow_cover')
     BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
                          'Distance', 'Hillshade', 'Landforms', 'Vegetation', 'Slope']
     ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS

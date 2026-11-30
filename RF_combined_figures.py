@@ -3,7 +3,7 @@
 """
 Combined figures across all study areas: variable-ranking heatmaps and partial dependence.
 
-Reads the summary CSVs written by RF_block_test_auc.py and makes four figures
+Reads the summary CSVs written by RF_block_test_auc.py and makes these figures
 in {outputs}/Figures/:
 
   1. all_areas_rank_auc_heldout_{R}m.png
@@ -20,6 +20,16 @@ in {outputs}/Figures/:
        AUC rank. Positive = the variable ranks higher under held-out AUC, negative =
        higher under recall. Ranks are compared, not the importance values, because
        the two measures are in different units.
+  5. all_areas_perm_importance_auc_heldout_{R}m.png
+  6. all_areas_perm_importance_veg_recall_{R}m.png
+       The importance values behind figures 1 and 2 (not only their ranks): mean importance
+       per variable across all study areas, whiskers = SD across areas.
+  7. {outputs_20m}/Figures/perm_importance_auc_heldout_1m_vs_20m.png
+  8. {outputs_20m}/Figures/perm_importance_veg_recall_1m_vs_20m.png
+       One panel per study area with the importance at 1 m and 20 m side by side (bars = mean,
+       whiskers = SD: across folds for AUC, across permutation repeats for recall). Bars of a
+       resolution with fewer than MIN_BLOCKS_FOR_CONFIDENCE blocks are hatched. These need the
+       CSVs from both resolutions, so RF_block_test_auc.py must have been run for 1 m and 20 m.
 
 The variables shown are whatever the CSVs contain, i.e. those used when
 RF_block_test_auc.py was run (the features.use_* toggles in config.yaml). Re-run
@@ -51,6 +61,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 from config_utils import load_config
 
@@ -65,6 +76,15 @@ HEATMAP_FONT = ['Calibri', 'DejaVu Sans']
 PDP_FONT     = ['Times New Roman', 'DejaVu Serif']
 AREA_LINE_COLOR = '#f2b98d'
 MEAN_LINE_COLOR = '#d62728'
+BAR_COLOR = '#1f77b4'                                # combined importance bars
+RESOLUTION_COLORS = {1: '#6a9bc9', 20: '#ffa940'}   # importance figures with both resolutions
+# Importance figures: (summary CSV, name in titles, x label, short name in file names)
+IMPORTANCE_MEASURES = [
+    ("perm_importance_auc_heldout.csv", "ROC AUC (held-out blocks)",
+     "Mean decrease in ROC AUC (held-out blocks)", "auc_heldout"),
+    ("perm_importance_veg_recall.csv", "Vegetation Recall",
+     "Mean decrease in vegetation recall", "veg_recall"),
+]
 # The outlines shapefile uses ASCII area names; restore the Swedish characters for the figures
 DISPLAY_NAMES = vars(cfg.display_names)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -203,6 +223,99 @@ def plot_rank_difference(auc_csv, recall_csv, title, out_path, low_block_areas=f
     print(f"Saved {out_path.name}")
 
 
+def load_importance(csv_path):
+    """Mean and SD of the importance per area (rows) and variable (columns) from a summary CSV."""
+    df = pd.read_csv(csv_path).set_index('area')
+    features = [c[:-len('_mean')] for c in df.columns if c.endswith('_mean')]
+    means = df[[f'{f}_mean' for f in features]].set_axis(features, axis=1)
+    stds = df[[f'{f}_std' for f in features]].set_axis(features, axis=1)
+    return means, stds
+
+
+def plot_importance_bars(csv_path, title, out_path, xlabel=""):
+    """Mean importance per variable across all study areas (largest on top); whiskers = SD across areas."""
+    means, _ = load_importance(csv_path)
+    mean = means.mean(axis=0).sort_values(ascending=False)
+    sd = means.std(axis=0)[mean.index]
+
+    with plt.rc_context({'font.family': HEATMAP_FONT, 'font.size': 12}):
+        fig, ax = plt.subplots(figsize=(9, max(4, len(mean) * 0.55 + 1.5)))
+        ax.barh(range(len(mean)), mean.values, xerr=sd.values, color=BAR_COLOR,
+                error_kw=dict(linewidth=1.5, capsize=4))
+        ax.axvline(0, color='black', linestyle='--', linewidth=0.8)
+        ax.set_yticks(range(len(mean)))
+        ax.set_yticklabels([feature_label(f) for f in mean.index], fontsize=11)
+        ax.set_ylim(len(mean) - 0.5, -0.5)                      # strongest variable on top
+        ax.set_xlabel(xlabel)
+        ax.set_title(f"{title}\n(mean ± SD across all study areas)")
+        ax.grid(True, axis='x', linestyle='--', alpha=0.4)
+
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=150, bbox_inches='tight')
+        plt.close()
+    print(f"Saved {out_path.name}")
+
+
+def plot_importance_grid(importance, n_blocks, title, xlabel, out_path):
+    """
+    One panel per study area: permutation importance at 1 m and 20 m side by side.
+
+    importance : {resolution: (means, stds)} from load_importance()
+    n_blocks   : {resolution: Series of spatial blocks per area}; bars of a resolution with
+                 fewer than MIN_BLOCKS_FOR_CONFIDENCE blocks are hatched
+    """
+    areas = sorted({a for means, _ in importance.values() for a in means.index}, key=area_label)
+    features = sorted({f for means, _ in importance.values() for f in means.columns}, key=feature_label)
+    resolutions = sorted(importance)
+    bar_height = 0.38
+
+    def is_low(res, area_name):
+        blocks = n_blocks.get(res)
+        return blocks is not None and area_name in blocks.index and blocks[area_name] < MIN_BLOCKS_FOR_CONFIDENCE
+
+    n_cols = 4
+    n_rows = int(np.ceil(len(areas) / n_cols))
+    ypos = np.arange(len(features))
+
+    with plt.rc_context({'font.family': HEATMAP_FONT, 'font.size': 12}):
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(4.4 * n_cols, 3.3 * n_rows), sharex=True)
+        axes_flat = np.atleast_1d(axes).flatten()
+
+        for ax, area_name in zip(axes_flat, areas):
+            for k, res in enumerate(resolutions):
+                means, stds = importance[res]
+                if area_name not in means.index:
+                    continue
+                offset = (k - (len(resolutions) - 1) / 2) * bar_height
+                ax.barh(ypos + offset, means.loc[area_name].reindex(features), height=bar_height,
+                        xerr=stds.loc[area_name].reindex(features), color=RESOLUTION_COLORS[res],
+                        edgecolor='white', hatch='//' if is_low(res, area_name) else None,
+                        error_kw=dict(linewidth=1, capsize=1.5))
+            ax.axvline(0, color='grey', linewidth=0.8)
+            ax.set_yticks(ypos)
+            ax.set_yticklabels([feature_label(f) for f in features], fontsize=9)
+            ax.set_ylim(len(features) - 0.5, -0.5)              # first variable on top
+            ax.set_title(area_label(area_name), fontweight='bold', fontsize=12)
+            ax.grid(True, linestyle='--', alpha=0.4)
+
+        for ax in axes_flat[len(areas):]:
+            ax.set_visible(False)
+
+        legend_handles = [Patch(facecolor=RESOLUTION_COLORS[res], label=f"{res} m") for res in resolutions]
+        if any(is_low(res, a) for res in resolutions for a in areas):
+            legend_handles.append(Patch(facecolor='lightgrey', edgecolor='white', hatch='//',
+                                        label=f"Fewer than {MIN_BLOCKS_FOR_CONFIDENCE} spatial blocks "
+                                              f"(interpret with caution)"))
+        fig.suptitle(title, fontsize=15)
+        fig.supxlabel(xlabel, y=0.04)
+        fig.legend(handles=legend_handles, loc='lower center', ncol=len(legend_handles), fontsize=11,
+                   bbox_to_anchor=(0.5, 0.0))
+        plt.tight_layout(rect=(0, 0.06, 1, 0.97))
+        plt.savefig(out_path, dpi=150, bbox_inches='tight')
+        plt.close()
+    print(f"Saved {out_path.name}")
+
+
 def plot_pdp_overlay(csv_path, title, out_path, low_block_areas=frozenset()):
     """One panel per variable: thin line per area plus a mean trend where enough areas overlap."""
     df = pd.read_csv(csv_path)
@@ -300,6 +413,25 @@ def main():
                              fig_folder / f"all_areas_rank_difference_{r}.png", low_block_areas)
     else:
         print(f"Skipping all_areas_rank_difference_{r}.png — needs both importance CSVs.")
+
+    # Permutation importance values: all areas combined (this resolution), and one panel
+    # per area with 1 m and 20 m side by side (reads both outputs folders, whatever RESOLUTION is)
+    res_folders = {1: Path(cfg.paths.outputs_1m), 20: Path(cfg.paths.outputs_20m)}
+    n_blocks = {res: pd.read_csv(folder / "metrics_block_cv.csv").set_index('area')['n_blocks']
+                for res, folder in res_folders.items() if (folder / "metrics_block_cv.csv").exists()}
+
+    for csv_name, name, xlabel, short in IMPORTANCE_MEASURES:
+        if (csv_folder / csv_name).exists():
+            plot_importance_bars(csv_folder / csv_name, f"Permutation Importance {RESOLUTION} m — {name}",
+                                 fig_folder / f"all_areas_perm_importance_{short}_{r}.png", xlabel)
+
+        importance = {res: load_importance(folder / csv_name) for res, folder in res_folders.items()
+                      if (folder / csv_name).exists()}
+        if len(importance) < 2:
+            print(f"Skipping the 1 m vs 20 m figure for {name} — needs {csv_name} from both resolutions.")
+            continue
+        plot_importance_grid(importance, n_blocks, f"Permutation Importance — {name} — 1 m vs 20 m",
+                             xlabel, res_folders[20] / "Figures" / f"perm_importance_{short}_1m_vs_20m.png")
 
 
 if __name__ == "__main__":

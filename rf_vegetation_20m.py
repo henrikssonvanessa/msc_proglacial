@@ -10,16 +10,13 @@ Low_res_script.py). The key differences from the 1 m model are:
   - Block size: 400 m (doubled from 200 m) because at 20 m resolution each
     block covers the same number of pixels, but the physical extent needs to
     be larger to capture the broader-scale spatial autocorrelation structure.
-  - Additional predictor: Snow_cover — a Sentinel-2-derived fraction of the
-    growing season during which a pixel is snow-covered. Persistent snow
-    cover prevents or delays vegetation establishment.
-  - Features (11 variables by default): Landforms, Distance, Aspect_sin,
-    Elevation, Curvature, Aspect_cos, Hillshade, Slope, TRI, SWI, Snow_cover
-    TRI/SWI/Snow_cover can be excluded via config.yaml's features.use_tri /
-    features.use_swi / features.use_snow (e.g. to sanity-check the pipeline
-    before those rasters are available) — Sample_areas_20m.py must be re-run
-    with the same toggles first, since the sample shapefile's columns depend
-    on which layers were included at sampling time.
+  - Features: Landforms, Distance, Aspect_sin, Elevation, Curvature,
+    Aspect_cos, Hillshade, plus Slope, TRI and SWI if enabled. TRI/SWI can be
+    excluded via config.yaml's features.use_tri / features.use_swi (e.g. to
+    sanity-check the pipeline before those rasters are available) —
+    Sample_areas_20m.py must be re-run with the same toggles first, since the
+    sample shapefile's columns depend on which layers were included at
+    sampling time.
 
 The outputs are written to Data/Python/Outputs_20m/ so they do not overwrite
 the 1 m results.
@@ -68,13 +65,12 @@ fig_folder.mkdir(parents=True, exist_ok=True)
 # ── Sample shapefile column mapping ─────────────────────────────────────────────
 # Sample_areas_20m.py's sample_areas_lowres() picks up 9 fixed columns from its
 # output folder listing (alphabetical, so the low-res vegetation raster lands
-# between Landforms and Slope), then appends TRI, SWI, and snow cover — each
-# skippable — in that order. ArcPy's Sample tool names columns positionally
-# (v_raster_1, v_raster_2, ...), truncated to "v_raste_N" once N reaches two
-# digits — so this mapping must move in lockstep with features.use_tri /
-# features.use_swi / features.use_snow in config.yaml and with which rasters
-# Sample_areas_20m.py was actually run with (re-run it if you change these
-# after the fact).
+# between Landforms and Slope), then appends TRI and SWI — each skippable — in
+# that order. ArcPy's Sample tool names columns positionally (v_raster_1,
+# v_raster_2, ...), truncated to "v_raste_N" once N reaches two digits — so
+# this mapping must move in lockstep with features.use_tri / features.use_swi
+# in config.yaml and with which rasters Sample_areas_20m.py was actually run
+# with (re-run it if you change these after the fact).
 BASE_FEATURE_COLS = ['Aspect_cos', 'Aspect_sin', 'Curvature', 'Elevation',
                      'Distance', 'Hillshade', 'Landforms', 'Vegetation', 'Slope']
 OPTIONAL_FEATURE_COLS = []
@@ -82,8 +78,6 @@ if cfg.features.use_tri:
     OPTIONAL_FEATURE_COLS.append('TRI')
 if cfg.features.use_swi:
     OPTIONAL_FEATURE_COLS.append('SWI')
-if cfg.features.use_snow:
-    OPTIONAL_FEATURE_COLS.append('Snow_cover')
 
 ALL_SAMPLE_COLS = BASE_FEATURE_COLS + OPTIONAL_FEATURE_COLS
 new_names = {
@@ -91,10 +85,10 @@ new_names = {
     for i, name in enumerate(ALL_SAMPLE_COLS, start=1)
 }
 
-# Excludes 'Vegetation' (the target). Slope/TRI/SWI/Snow_cover are included
-# only if enabled in config.yaml — Slope is always sampled regardless (it's a
-# base terrain variable), so toggling features.use_slope doesn't require
-# re-sampling, unlike features.use_tri/use_swi/use_snow.
+# Excludes 'Vegetation' (the target). Slope/TRI/SWI are included only if
+# enabled in config.yaml — Slope is always sampled regardless (it's a base
+# terrain variable), so toggling features.use_slope doesn't require
+# re-sampling, unlike features.use_tri/use_swi.
 feature_cols = ['Landforms', 'Distance', 'Aspect_sin', 'Elevation',
                 'Curvature', 'Aspect_cos', 'Hillshade']
 if cfg.features.use_slope:
